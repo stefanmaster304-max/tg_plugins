@@ -733,6 +733,73 @@ static void tga_drain_pending(bool zorla) {
 	}
 }
 
+/* AUTOBOMBEAMENTO: a drenagem nao pode depender de o jogo chamar
+ * tga_update()/king_system_update().
+ *
+ * O defeito relatado em campo (New World, 2026-12-18): o som some com o
+ * tempo de sessao e so volta reiniciando o jogo. A causa e esta fila: sem
+ * tga_update, g_tga_pending nunca drena e FMOD_System_Update nunca roda.
+ * Cada retrigger posicionado estaciona o DSP antigo aqui (~40/s nesse
+ * jogo), o canal em fade nunca recebe o Stop que a drenagem daria -- um
+ * loop parado continua ocupando a voz para sempre, em silencio -- e as
+ * destruicoes adiadas do FMOD nunca acontecem. Os canais reais (64)
+ * enchem de canais mortos, os novos virtualizam e o jogo fica mudo sem
+ * nenhum erro. Medido no harness de sessao longa sem update (800 quadros,
+ * ~1300 plays): pending e canais sobem sem parar, dsp_liberados fica 0 e
+ * uma sonda nova a -6 dB nao aparece no pico capturado.
+ *
+ * A correcao e bombear de dentro dos tres caminhos que o jogo JA chama --
+ * play, load e close (tga_sound.h) -- limitado por TEMPO, nao por chamada.
+ * Drenar em toda chamada foi medido e removido antes (800 closes =
+ * 1936 ms de thread do jogo, quadratico); drenar no maximo uma vez a cada
+ * intervalo abaixo mantem o custo no orcamento que a drenagem ja tem
+ * (g_tga_drain_budget_us por chamada) e ainda assim esvazia a fila muito
+ * mais rapido do que ela enche a ~40-80 estacionamentos/s: cada drenagem
+ * libera ate g_tga_drain_limit entradas prontas.
+ *
+ * tga_drain_pending(false) ja comeca com FMOD_System_Update no aparelho,
+ * entao uma chamada so cumpre os dois deveres: avanca o FMOD (destruicoes
+ * adiadas, vozes virtuais) e libera o que terminou o fade.
+ *
+ * NRT FICA DE FORA, de proposito: offline quem bombeia e tga_render, bloco
+ * a bloco, e um bombeamento por relogio de parede dentro de play/load/close
+ * tornaria o render nao deterministico. O defeito e do aparelho; a
+ * correcao tambem.
+ *
+ * So thread do jogo, como o resto da fila. O guarda de reentrada cobre um
+ * callback de liberacao que um dia chame play/load/close de volta. */
+static const long long TGA_AUTOPUMP_ARALIK_MS = 16;
+static std::chrono::steady_clock::time_point g_tga_autopump_son{};
+static bool g_tga_autopump_iceride = false;
+static std::atomic<unsigned int> g_tga_autopump_sayisi{0};
+static unsigned int tga_autopump_count() {
+	return g_tga_autopump_sayisi.load(std::memory_order_relaxed);
+}
+
+static void tga_autopump() {
+	if (!g_tga_system || g_tga_nrt || g_tga_autopump_iceride) return;
+	const auto simdi = std::chrono::steady_clock::now();
+	if (std::chrono::duration_cast<std::chrono::milliseconds>(
+			simdi - g_tga_autopump_son).count() < TGA_AUTOPUMP_ARALIK_MS)
+		return;
+	/* O relogio anda ANTES da drenagem: uma drenagem longa nao pode fazer
+	 * a proxima chamada bombear de novo na hora, e a reentrada (se houver)
+	 * ve o intervalo ja consumido. */
+	g_tga_autopump_son = simdi;
+	g_tga_autopump_iceride = true;
+	g_tga_autopump_sayisi.fetch_add(1, std::memory_order_relaxed);
+	tga_drain_pending(false);
+	/* Slides (volume/pitch/pan) e rampas de bus tambem so avancavam em
+	 * tga_update(): num jogo que nunca chama, um slide_pitch de motor ou
+	 * um crossfade por slide_volume simplesmente congelava no valor
+	 * inicial. Sao listas baratas cronometradas pelo relogio DSP, as
+	 * mesmas que tga_update avanca; captura e simulador ficam fora
+	 * (I/O e cena nao sao trabalho de play/load/close). */
+	tga_bus_update();
+	tga_kaydirma_update();
+	g_tga_autopump_iceride = false;
+}
+
 /* One init path for both the real device and the offline renderer, so the two
 cannot drift apart. A test that ran through a different init than the game
 would be measuring a different engine. */

@@ -2248,6 +2248,14 @@ for(asUINT i=0;i<n;i++){
 }
 return arr;
 }
+
+// Generic wrappers: AngelScript native calling convention on Linux cannot
+// return value types (vector3/climate_info) by value, so these registrations
+// must go through asCALL_GENERIC on every platform.
+static void map_get_min_value_generic(asIScriptGeneric* gen){MapVector3 v=map_get_min_value(*(string*)gen->GetArgObject(0));gen->SetReturnObject(&v);}
+static void map_get_max_value_generic(asIScriptGeneric* gen){MapVector3 v=map_get_max_value(*(string*)gen->GetArgObject(0));gen->SetReturnObject(&v);}
+static void map_get_escape_coords_generic(asIScriptGeneric* gen){MapVector3 v=map_get_escape_coords(*(string*)gen->GetArgObject(0),gen->GetArgFloat(1),gen->GetArgFloat(2),gen->GetArgFloat(3),gen->GetArgDWord(4));gen->SetReturnObject(&v);}
+static void map_query_climate_generic(asIScriptGeneric* gen){ClimateInfo v=map_query_climate(*(string*)gen->GetArgObject(0),gen->GetArgFloat(1),gen->GetArgFloat(2),gen->GetArgFloat(3),gen->GetArgDouble(4));gen->SetReturnObject(&v);}
 plugin_main(nvgt_plugin_shared* shared){
 prepare_plugin(shared);
 CScriptArray::SetMemoryFunctions(std::malloc, std::free);
@@ -2281,8 +2289,8 @@ shared->script_engine->RegisterGlobalFunction("void map_set_hours(string map, in
 shared->script_engine->RegisterGlobalFunction("int map_get_open_hour(string map)",asFUNCTION(map_get_open_hour),asCALL_CDECL);
 shared->script_engine->RegisterGlobalFunction("int map_get_close_hour(string map)",asFUNCTION(map_get_close_hour),asCALL_CDECL);
 shared->script_engine->RegisterGlobalFunction("string map_get_all_map_names(string delimiter=\"|\")",asFUNCTION(map_get_all_map_names),asCALL_CDECL);
-shared->script_engine->RegisterGlobalFunction("vector3 map_get_min_value(string map)",asFUNCTION(map_get_min_value),asCALL_CDECL);
-shared->script_engine->RegisterGlobalFunction("vector3 map_get_max_value(string map)",asFUNCTION(map_get_max_value),asCALL_CDECL);
+shared->script_engine->RegisterGlobalFunction("vector3 map_get_min_value(string map)",asFUNCTION(map_get_min_value_generic),asCALL_GENERIC);
+shared->script_engine->RegisterGlobalFunction("vector3 map_get_max_value(string map)",asFUNCTION(map_get_max_value_generic),asCALL_GENERIC);
 shared->script_engine->RegisterGlobalFunction("void map_add_tile(string map, float minx, float maxx, float miny, float maxy, float minz, float maxz, string type, int id, bool trackable=false, bool stair=true)",asFUNCTION(map_add_tile),asCALL_CDECL);
 shared->script_engine->RegisterGlobalFunction("void map_add_wall(string map, float minx, float maxx, float miny, float maxy, float minz, float maxz, string type, int id)",asFUNCTION(map_add_wall),asCALL_CDECL);
 shared->script_engine->RegisterGlobalFunction("void map_remove_tile_from_id(string map, int id)",asFUNCTION(map_remove_tile_from_id),asCALL_CDECL);
@@ -2316,7 +2324,7 @@ shared->script_engine->RegisterGlobalFunction("void map_add_climate(string map, 
 shared->script_engine->RegisterGlobalFunction("void map_remove_climate(string map, int id)",asFUNCTION(map_remove_climate),asCALL_CDECL);
 shared->script_engine->RegisterGlobalFunction("string map_get_climate_at(string map, float x, float y, float z)",asFUNCTION(map_get_climate_at),asCALL_CDECL);
 shared->script_engine->RegisterGlobalFunction("bool map_is_interior(string map, float x, float y, float z)",asFUNCTION(map_is_interior),asCALL_CDECL);
-shared->script_engine->RegisterGlobalFunction("climate_info map_query_climate(string map, float x, float y, float z, double current_time)",asFUNCTION(map_query_climate),asCALL_CDECL);
+shared->script_engine->RegisterGlobalFunction("climate_info map_query_climate(string map, float x, float y, float z, double current_time)",asFUNCTION(map_query_climate_generic),asCALL_GENERIC);
 shared->script_engine->RegisterGlobalFunction("void map_clear_climates(string map)",asFUNCTION(map_clear_climates),asCALL_CDECL);
 shared->script_engine->RegisterGlobalFunction("string map_find_path(string map, int sx, int sy, int sz, int ex, int ey, int ez, string rules, int limit=15000, bool partial=false, bool top_wins=false)",asFUNCTION(map_find_path),asCALL_CDECL);
 shared->script_engine->RegisterGlobalFunction("void map_add_effect(string map, int id, float minx, float maxx, float miny, float maxy, float minz, float maxz, string type, string params)",asFUNCTION(map_add_effect),asCALL_CDECL);
@@ -2350,7 +2358,7 @@ shared->script_engine->RegisterGlobalFunction("float map_get_min_y(string map)",
 shared->script_engine->RegisterGlobalFunction("float map_get_max_y(string map)",asFUNCTION(map_get_max_y),asCALL_CDECL);
 shared->script_engine->RegisterGlobalFunction("float map_get_min_z(string map)",asFUNCTION(map_get_min_z),asCALL_CDECL);
 shared->script_engine->RegisterGlobalFunction("float map_get_max_z(string map)",asFUNCTION(map_get_max_z),asCALL_CDECL);
-shared->script_engine->RegisterGlobalFunction("vector3 map_get_escape_coords(string map, float px, float py, float pz, int max_radius=20)",asFUNCTION(map_get_escape_coords),asCALL_CDECL);
+shared->script_engine->RegisterGlobalFunction("vector3 map_get_escape_coords(string map, float px, float py, float pz, int max_radius=20)",asFUNCTION(map_get_escape_coords_generic),asCALL_GENERIC);
 shared->script_engine->RegisterGlobalFunction("bool map_exists(string map)",asFUNCTION(map_exists),asCALL_CDECL);
 shared->script_engine->RegisterGlobalFunction("bool map_index_enable(const string &in map)",asFUNCTION(map_index_enable),asCALL_CDECL);
 shared->script_engine->RegisterGlobalFunction("bool map_index_enabled(const string &in map)",asFUNCTION(map_index_enabled),asCALL_CDECL);
