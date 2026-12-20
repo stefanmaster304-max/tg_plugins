@@ -23,6 +23,7 @@
 #include "tga_kaydirma.h"
 #include "tga_mikser.h"
 #include "tga_push.h"
+#include "tga_net.h"
 
 static float tga_db_to_linear(double db) {
 	if (db <= -100.0) return 0.0f;
@@ -331,6 +332,56 @@ struct tga_sound {
 	/* STREAM FORCES IT, whatever the threshold says: the caller knows this is
 	music or ambience. No longer a stub. */
 	bool stream_file(const std::string& p) { return load_pack(p, nullptr, true); }
+
+	/* NETWORK STREAM (internet radio): FMOD's own net codec opens the
+	URL with createStream, so http/https stations decode in the mixer
+	like any other stream and every downstream piece (bus, mixer,
+	set_fx, HRTF position) works unchanged. BLOCKING on purpose: the
+	caller runs this on a worker thread and judges the result, exactly
+	like the old engine's stream_url; a dead or refused station returns
+	false here and leaves no half-open sound behind. Only http/https
+	are accepted, so a map or catalog entry can never turn this into a
+	local-file or scheme surprise. */
+	bool stream_url(const std::string& url) {
+		if (url.rfind("http://", 0) != 0 && url.rfind("https://", 0) != 0)
+			return false;
+		if (!g_tga_system && !tga_engine_init()) return false;
+		tga_autopump();
+		close();
+		FMOD_CREATESOUNDEXINFO ex{};
+		ex.cbsize = sizeof(ex);
+		/* A radio buffer big enough to ride out network jitter
+		without making station changes feel stuck: FMOD's file
+		buffer for net streams, in bytes. */
+		ex.filebuffersize = 64 * 1024;
+		if (g_tga_coz_tampon_ms > 0 && g_tga_rate > 0) {
+			ex.decodebuffersize =
+				(unsigned int)((unsigned long long)g_tga_rate
+					* g_tga_coz_tampon_ms / 1000ull);
+		}
+		if (FMOD_System_CreateStream(g_tga_system, url.c_str(),
+			FMOD_LOOP_OFF | FMOD_2D | FMOD_CREATESTREAM,
+			&ex, &snd) != FMOD_OK || !snd) {
+			snd = nullptr;
+#if !defined(_WIN32)
+			/* FMOD's net codec has no TLS on this platform:
+			 * https stations refuse instantly. Fetch the
+			 * bytes with the system libcurl into a ring
+			 * buffer and let FMOD decode from there
+			 * (tga_net.h) -- same stream, same mixer. */
+			snd = tga_net_create_stream(g_tga_system, url,
+				ex.decodebuffersize);
+			if (!snd) return false;
+#else
+			return false;
+#endif
+		}
+		g_tga_akis_sayisi.fetch_add(1, std::memory_order_relaxed);
+		tga_akis_kaydet(snd);
+		path = url;
+		nesil = g_tga_generation;
+		return true;
+	}
 
 	/* PCM AKITMA. Oyun bunu voice_chat.nvgt:203'te cagiriyor ve play()
 	hic cagirmiyor: baslatmak BURANIN isi. Gerekcesi ve on tamponlama

@@ -176,7 +176,9 @@ static void tga_capture_drain() {
 	g_tgc_oku.store(oku, std::memory_order_release);
 }
 
-static bool tga_capture_start(const std::string& yol, double saniye) {
+static bool g_tgc_post_master = false;
+static bool tga_capture_start_ex(const std::string& yol, double saniye,
+	bool post_master) {
 	if (!g_tga_system || g_tgc_acik.load(std::memory_order_acquire)) return false;
 	if (g_tga_rate <= 0) return false;
 	if (saniye < 0.25) saniye = 0.25;
@@ -241,7 +243,14 @@ static bool tga_capture_start(const std::string& yol, double saniye) {
 	paket sessiz kosup gercek seviyeleri olcebiliyor. Master EQ ise HEAD'de,
 	yani teyp onu GORMEZ; EQ'nun etkisi cevrimdisi render ile olculuyor
 	(t_master_eq). */
-	if (FMOD_ChannelGroup_AddDSP(g_tgc_group, FMOD_CHANNELCONTROL_DSP_TAIL,
+	/* Default tap is the TAIL (before the master fader, the
+	 * measured behaviour existing tests rely on). The post
+	 * variant taps the HEAD, after master volume and EQ: what
+	 * the player actually hears, for master-volume proof. */
+	g_tgc_post_master = post_master;
+	if (FMOD_ChannelGroup_AddDSP(g_tgc_group,
+		post_master ? FMOD_CHANNELCONTROL_DSP_HEAD
+			: FMOD_CHANNELCONTROL_DSP_TAIL,
 		g_tgc_dsp) != FMOD_OK) {
 		FMOD_DSP_Release(g_tgc_dsp);
 		g_tgc_dsp = nullptr;
@@ -253,6 +262,14 @@ static bool tga_capture_start(const std::string& yol, double saniye) {
 	}
 	g_tgc_acik.store(true, std::memory_order_release);
 	return true;
+}
+
+static bool tga_capture_start(const std::string& yol, double saniye) {
+	return tga_capture_start_ex(yol, saniye, false);
+}
+static bool tga_capture_start_post(const std::string& yol,
+	double saniye) {
+	return tga_capture_start_ex(yol, saniye, true);
 }
 
 static bool tga_capture_stop() {
