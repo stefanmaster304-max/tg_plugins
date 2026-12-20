@@ -77,6 +77,21 @@ jobs:
           key: windev-${{ github.run_id }}
           restore-keys: windev-
 
+      # windev cache'den geldiyse timestamp dosyasini sil: NVGT'nin
+      # download_deps()i timestamp yoksa "yonetilmiyor" sayip ag
+      # kontrolunu atliyor (nvgt.dev sertifikasi suresi dolmusken
+      # https://nvgt.dev/windev.zip.timestamp kontrolu build'i
+      # dusuruyordu, cache dolu olsa bile). Cache yoksa adim hicbir
+      # sey yapmaz ve indirme yolu aynen calisir.
+      - name: windev cache kullan (ag kontrolu yok)
+        run: |
+          if [ -d nvgt/windev/include ] && [ -d nvgt/windev/lib ]; then
+            rm -f nvgt/windev/timestamp
+            echo "windev cache'den kullanilacak"
+          else
+            echo "windev yok, indirme yolu kullanilacak"
+          fi
+
       - name: eklentileri NVGT agacina koy
         run: |
           cp -r tg_plugins/map_system nvgt/plugin/map_system
