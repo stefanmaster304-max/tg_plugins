@@ -73,6 +73,7 @@ plugin_main(nvgt_plugin_shared* shared) {
 	e->RegisterGlobalFunction("string tg_audio_version()", asFUNCTION(tga_version), asCALL_CDECL);
 	/* HS Sound names for the core entry points; tga_* below stay as aliases. */
 	e->RegisterGlobalFunction("string hs_last_init_error()", asFUNCTION(tga_last_init_error), asCALL_CDECL);
+	e->RegisterGlobalFunction("string hs_output_diag()", asFUNCTION(hs_output_diag), asCALL_CDECL);
 	e->RegisterGlobalFunction("bool hs_engine_init()", asFUNCTION(tga_engine_init), asCALL_CDECL);
 	e->RegisterGlobalFunction("void hs_engine_shutdown()", asFUNCTION(tga_engine_shutdown), asCALL_CDECL);
 	e->RegisterGlobalFunction("void hs_update()", asFUNCTION(tga_update), asCALL_CDECL);

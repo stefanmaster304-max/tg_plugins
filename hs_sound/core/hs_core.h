@@ -377,6 +377,12 @@ struct HS_CHANNEL {
 	double source_pos = 0.0; /* frames, for position reporting */
 	bool ended = false;
 	bool virtualised = false;
+	/* Silent-DSP skipping: blocks rendered through the chain while
+	 * paused/virtualised/ended, and whether the chain is now being
+	 * skipped because its tail measured silent (render_channel). */
+	int dsp_silent_blocks = 0;
+	int dsp_quiet_blocks = 0;
+	bool dsp_skipped = false;
 	std::vector<float> buf;
 };
 
@@ -412,6 +418,23 @@ struct HS_SYSTEM {
 	std::atomic<unsigned long long> render_us_total{0};
 	std::atomic<unsigned long long> render_blocks{0};
 	std::atomic<unsigned long long> underruns{0};
+	/* Output-device health, written by the WASAPI/SDL output path
+	 * and read by the diagnostic line: padding found empty at a
+	 * fill event (the device starved), the slowest single render
+	 * block, device recoveries, and any partial block that ever
+	 * reached render_block (must stay zero: the spatialiser frame
+	 * is the full block, a 480-frame partial is the 100 Hz buzz
+	 * measured on Jardel's recording, 2026-12-21). */
+	std::atomic<unsigned long long> out_padding_zero{0};
+	std::atomic<unsigned long long> out_render_max_us{0};
+	std::atomic<unsigned long long> out_recoveries{0};
+	std::atomic<unsigned long long> partial_blocks{0};
+	/* Reap candidates marked under the mutex, freed by Update
+	 * under a time budget; leftovers wait here for the next call
+	 * instead of stalling the game thread (and, through the graph
+	 * mutex, the audio thread) for an unbounded join/shrink. */
+	std::vector<HS_DSP*> dsp_reap_pending;
+	std::vector<HS_SOUND*> snd_reap_pending;
 	/* Devices (indices are list positions at call time). */
 	int out_device_index = 0;
 	int in_device_index = 0;
@@ -585,24 +608,53 @@ static void render_channel(HS_SYSTEM* sys, HS_CHANNEL* ch, int frames,
 		unsigned long long block_clock, float parent_pitch) {
 	if ((int)ch->buf.size() < frames * 2) ch->buf.resize((size_t)frames * 2);
 	std::fill(ch->buf.begin(), ch->buf.begin() + (size_t)frames * 2, 0.0f);
-	if (ch->virtualised && !ch->paused.load() && !ch->stopped.load() &&
-			!ch->ended && ch->sound) {
-		/* Beyond the real-voice cap: position advances and DSPs run on
-		 * silence (state stays coherent), samples are not rendered.
-		 * Same observable behaviour as the old virtualisation. */
-		double step = (double)ch->sound->rate / sys->rate *
-			ch->pitch_target * parent_pitch;
-		ch->rs.pos += step * frames;
-		ch->source_pos = ch->rs.pos;
-		run_chain(sys, ch->dsps, ch->buf.data(), frames);
+	const bool silent_voice = ch->paused.load() || ch->stopped.load() ||
+		ch->ended || ch->virtualised;
+	if (silent_voice) {
+		if (ch->virtualised && !ch->paused.load() &&
+				!ch->stopped.load() && !ch->ended && ch->sound) {
+			/* Beyond the real-voice cap: position advances,
+			 * samples are not rendered. */
+			double step = (double)ch->sound->rate / sys->rate *
+				ch->pitch_target * parent_pitch;
+			ch->rs.pos += step * frames;
+			ch->source_pos = ch->rs.pos;
+		}
+		/* Paused/virtualised/ended: the DSP chain runs on silence
+		 * only while its tail is measurably alive. It used to run
+		 * forever for every such channel - ended footsteps and
+		 * paused loops each paying a full HRTF convolution per
+		 * block, which is exactly the load that pushes the mixer
+		 * past its deadline and cuts the sounds that ARE playing.
+		 * The chain keeps running for a grace of blocks and until
+		 * its own output measures below -90 dBFS for a run of
+		 * blocks, so reverb/HRTF tails ring out untouched; only
+		 * then is it skipped, writing the same digital silence it
+		 * was already producing. The reflection pool is fed
+		 * through the chain while it runs and rings out in the
+		 * world DSP after, so skipping the feed does not cut the
+		 * room tail. Resuming resets the counters below. */
+		if (!ch->dsp_skipped) {
+			run_chain(sys, ch->dsps, ch->buf.data(), frames);
+			float peak = 0.0f;
+			for (int i = 0; i < frames * 2; i++) {
+				float a = ch->buf[i] < 0.0f ? -ch->buf[i]
+					: ch->buf[i];
+				if (a > peak) peak = a;
+			}
+			ch->dsp_silent_blocks++;
+			if (peak < 3.0e-5f) ch->dsp_quiet_blocks++;
+			else ch->dsp_quiet_blocks = 0;
+			if ((ch->dsp_silent_blocks >= 32 &&
+					ch->dsp_quiet_blocks >= 16) ||
+					ch->dsp_silent_blocks >= 1024)
+				ch->dsp_skipped = true;
+		}
 		return;
 	}
-	if (ch->paused.load() || ch->stopped.load() || ch->ended) {
-		/* Paused/stopped: DSPs still run on silence so tails and the
-		 * spatialiser state stay coherent, exactly as measured. */
-		run_chain(sys, ch->dsps, ch->buf.data(), frames);
-		return;
-	}
+	ch->dsp_silent_blocks = 0;
+	ch->dsp_quiet_blocks = 0;
+	ch->dsp_skipped = false;
 	HS_SOUND* s = ch->sound;
 	if (!s || s->released) { ch->ended = true; return; }
 	/* Feed sources. */
@@ -767,6 +819,9 @@ static void render_group(HS_SYSTEM* sys, HS_CHANNELGROUP* g, float* buf,
 
 static void render_block(HS_SYSTEM* sys, float* out, int frames) {
 	auto t0 = std::chrono::steady_clock::now();
+	if (frames != sys->block)
+		sys->partial_blocks.fetch_add(1,
+			std::memory_order_relaxed);
 	std::lock_guard<std::recursive_mutex> lk(sys->mutex);
 	unsigned long long block_clock = sys->clock.load();
 	/* Real-voice cap: loudest software_channels voices render, the
@@ -823,12 +878,102 @@ static void render_block(HS_SYSTEM* sys, float* out, int frames) {
 		std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
 	sys->render_us_total.fetch_add(us);
 	sys->render_blocks.fetch_add(1);
+	{
+		unsigned long long prev =
+			sys->out_render_max_us.load(std::memory_order_relaxed);
+		while (us > prev && !sys->out_render_max_us.compare_exchange_weak(
+				prev, us, std::memory_order_relaxed)) {}
+	}
 	double budget_us = 1000000.0 * frames / sys->rate;
 	if ((double)us > budget_us) sys->underruns.fetch_add(1);
 }
 } /* namespace hscore */
 
 namespace hscore {
+/* Output ring between the mixer and the device.
+ *
+ * The device asks for its own period - WASAPI shared mode asks for
+ * 480 frames (10 ms at 48 kHz), SDL asks for whatever its stream
+ * wants - but the spatialiser frame is the full mixer block (512).
+ * Handing the device period straight to render_block ran the whole
+ * DSP graph in 480-frame partial blocks: Steam Audio advances by
+ * its own 512 frame, so every block drifted the convolution state,
+ * and the result measured on Jardel's Windows recording
+ * (2026-12-21) was a buffer repeating at exactly 480 samples, a
+ * 100 Hz comb - the "short-circuit" buzz - plus footsteps cut in
+ * half when the graph missed its deadline.
+ *
+ * So the device never sizes a render again: render always happens
+ * in whole blocks into this ring, and the device copies out
+ * exactly the frames it asked for. The ring holds a few blocks;
+ * the copy is the only per-device-period work besides the renders
+ * themselves. */
+struct OutputRing {
+	std::vector<float> buf; /* interleaved stereo, cap frames */
+	std::vector<float> scratch; /* one block, for wrap renders */
+	int cap = 0;
+	int read_pos = 0;
+	int count = 0;
+	unsigned long long renders = 0;
+	void init(int block) {
+		cap = block * 8;
+		buf.assign((size_t)cap * 2, 0.0f);
+		scratch.assign((size_t)block * 2, 0.0f);
+		read_pos = 0;
+		count = 0;
+		renders = 0;
+	}
+};
+/* Copy `frames` stereo frames to out, rendering whole blocks
+ * (render(block_frames, dst)) until the ring can cover the ask.
+ * render is only ever called with exactly `block` frames. */
+template <typename Render>
+static void ring_pull(OutputRing& ring, int block, Render&& render,
+		float* out, int frames) {
+	if (ring.cap < block * 2) ring.init(block);
+	if (frames + block > ring.cap) {
+		/* A device ask bigger than the ring (a stalled WASAPI
+		 * thread can face the whole 4800-frame buffer): grow,
+		 * preserving the unread frames, never overwrite them. */
+		int new_cap = frames + block * 2;
+		std::vector<float> grown((size_t)new_cap * 2, 0.0f);
+		for (int i = 0; i < ring.count; i++) {
+			int src = (ring.read_pos + i) % ring.cap;
+			grown[(size_t)i * 2] = ring.buf[(size_t)src * 2];
+			grown[(size_t)i * 2 + 1] =
+				ring.buf[(size_t)src * 2 + 1];
+		}
+		ring.buf.swap(grown);
+		ring.cap = new_cap;
+		ring.read_pos = 0;
+	}
+	while (ring.count < frames) {
+		int write_pos = (ring.read_pos + ring.count) % ring.cap;
+		if (ring.cap - write_pos >= block) {
+			render(block, ring.buf.data() + (size_t)write_pos * 2);
+		} else {
+			render(block, ring.scratch.data());
+			int first = ring.cap - write_pos;
+			std::copy(ring.scratch.begin(),
+				ring.scratch.begin() + (size_t)first * 2,
+				ring.buf.begin() + (size_t)write_pos * 2);
+			std::copy(ring.scratch.begin() + (size_t)first * 2,
+				ring.scratch.begin() + (size_t)block * 2,
+				ring.buf.begin());
+		}
+		ring.count += block;
+		ring.renders++;
+	}
+	int first = std::min(frames, ring.cap - ring.read_pos);
+	std::copy(ring.buf.begin() + (size_t)ring.read_pos * 2,
+		ring.buf.begin() + (size_t)(ring.read_pos + first) * 2, out);
+	if (frames > first)
+		std::copy(ring.buf.begin(),
+			ring.buf.begin() + (size_t)(frames - first) * 2,
+			out + (size_t)first * 2);
+	ring.read_pos = (ring.read_pos + frames) % ring.cap;
+	ring.count -= frames;
+}
 static void wav_write_header(HS_SYSTEM* sys) {
 	if (!sys->wav_file) return;
 	std::fseek(sys->wav_file, 0, SEEK_SET);
@@ -847,20 +992,19 @@ static void SDLCALL sdl_out_cb(void* userdata, SDL_AudioStream* stream,
 	HS_SYSTEM* sys = (HS_SYSTEM*)userdata;
 	int frames = additional / (int)(sizeof(float) * 2);
 	if (frames <= 0) return;
-	/* Render in fixed blocks so the spatialiser frame size is the
-	 * same on device and offline, handing each block to SDL as it
-	 * is rendered: the scratch never grows past one block, however
-	 * many frames the device asks for. */
+	/* Through the output ring: SDL's ask never sizes a render, so
+	 * the spatialiser only ever sees whole blocks (see OutputRing).
+	 * The old code rendered a partial final block whenever the ask
+	 * was not a multiple of the block - the same 480-frame defect
+	 * as the WASAPI path. */
+	static thread_local OutputRing ring;
 	static thread_local std::vector<float> buf;
-	if ((int)buf.size() < sys->block * 2) buf.resize((size_t)sys->block * 2);
-	int done = 0;
-	while (done < frames) {
-		int n = std::min(sys->block, frames - done);
-		render_block(sys, buf.data(), n);
-		SDL_PutAudioStreamData(stream, buf.data(),
-			n * 2 * (int)sizeof(float));
-		done += n;
-	}
+	if ((int)buf.size() < frames * 2) buf.resize((size_t)frames * 2);
+	ring_pull(ring, sys->block,
+		[sys](int n, float* dst) { render_block(sys, dst, n); },
+		buf.data(), frames);
+	SDL_PutAudioStreamData(stream, buf.data(),
+		frames * 2 * (int)sizeof(float));
 }
 /* Last output-open failure, in words: stage plus the SDL error.
    A bare false here muted a whole game with no diagnosable
@@ -1102,15 +1246,20 @@ static HS_RESULT HS_System_Update(HS_SYSTEM* sys) {
 	 * collected here has no live channel), freed unlocked, and
 	 * only the decoder/pcm teardown re-locks, because render
 	 * reads pcm under the mutex. */
-	std::vector<HS_DSP*> dsp_reap;
-	std::vector<HS_SOUND*> snd_reap;
+	/* Budgeted: at most ~2 ms of freeing per Update call, at
+	 * least one item so the queue always drains. A burst of
+	 * releases (a map change freeing hundreds of sounds) used to
+	 * join and shrink all of them in one call, stalling the game
+	 * thread and, whenever it took the graph mutex, the audio
+	 * thread behind it - heard as cut footsteps. Candidates are
+	 * marked once and wait in the pending lists across calls. */
 	{
 		std::lock_guard<std::recursive_mutex> lk(sys->mutex);
 		for (HS_DSP* d : sys->dsps) {
 			if (d->released && !d->in_graph && !d->reaping &&
 					((d->custom && d->desc.release) || d->fx)) {
 				d->reaping = true;
-				dsp_reap.push_back(d);
+				sys->dsp_reap_pending.push_back(d);
 			}
 		}
 		for (HS_SOUND* s : sys->sounds) {
@@ -1122,11 +1271,18 @@ static HS_RESULT HS_System_Update(HS_SYSTEM* sys) {
 					in_use = true;
 			if (!in_use && (s->decoder || !s->pcm.empty())) {
 				s->reaping = true;
-				snd_reap.push_back(s);
+				sys->snd_reap_pending.push_back(s);
 			}
 		}
 	}
-	for (HS_DSP* d : dsp_reap) {
+	const auto reap_deadline = std::chrono::steady_clock::now() +
+		std::chrono::milliseconds(2);
+	bool did_one = false;
+	while (!sys->dsp_reap_pending.empty() &&
+			(!did_one || std::chrono::steady_clock::now() <
+				reap_deadline)) {
+		HS_DSP* d = sys->dsp_reap_pending.front();
+		sys->dsp_reap_pending.erase(sys->dsp_reap_pending.begin());
 		if (d->custom && d->desc.release) {
 			d->desc.release(&d->state);
 			d->desc.release = nullptr;
@@ -1134,15 +1290,28 @@ static HS_RESULT HS_System_Update(HS_SYSTEM* sys) {
 		}
 		if (d->fx) d->fx.reset();
 		d->reaping = false;
+		did_one = true;
 	}
-	for (HS_SOUND* s : snd_reap) {
+	while (!sys->snd_reap_pending.empty() &&
+			(!did_one || std::chrono::steady_clock::now() <
+				reap_deadline)) {
+		HS_SOUND* s = sys->snd_reap_pending.front();
+		sys->snd_reap_pending.erase(sys->snd_reap_pending.begin());
 		hscore::abort_decode(s);
 		if (s->decode_thread.joinable()) s->decode_thread.join();
-		std::lock_guard<std::recursive_mutex> lk(sys->mutex);
-		s->decoder.reset();
-		s->pcm.clear();
-		s->pcm.shrink_to_fit();
-		s->reaping = false;
+		/* Swap the heavy members out under the mutex (render
+		 * reads pcm under it) and let them destruct unlocked:
+		 * freeing a multi-megabyte pcm under the graph mutex
+		 * blocks the audio thread for the whole deallocation. */
+		std::unique_ptr<hsdec::Decoder> dead_decoder;
+		std::vector<float> dead_pcm;
+		{
+			std::lock_guard<std::recursive_mutex> lk(sys->mutex);
+			dead_decoder.swap(s->decoder);
+			dead_pcm.swap(s->pcm);
+			s->reaping = false;
+		}
+		did_one = true;
 	}
 	return HS_OK;
 }

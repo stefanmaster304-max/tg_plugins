@@ -1127,6 +1127,25 @@ static double tga_cpu_stream() {
 	return (double)u.stream;
 }
 
+/* Output health in one line for the game diagnostic file: device
+ * starvation, slowest render, partial blocks (must stay zero),
+ * recoveries. The numbers that would have named the 480-frame
+ * buzz on the first recording instead of the third. */
+static std::string hs_output_diag() {
+	if (!g_tga_system) return "hs_output_diag=no system";
+	char buf[384];
+	std::snprintf(buf, sizeof(buf),
+		"padding_zero=%llu render_max_us=%llu partial_blocks=%llu "
+		"underruns=%llu recoveries=%llu render_blocks=%llu",
+		(unsigned long long)g_tga_system->out_padding_zero.load(),
+		(unsigned long long)g_tga_system->out_render_max_us.load(),
+		(unsigned long long)g_tga_system->partial_blocks.load(),
+		(unsigned long long)g_tga_system->underruns.load(),
+		(unsigned long long)g_tga_system->out_recoveries.load(),
+		(unsigned long long)g_tga_system->render_blocks.load());
+	return std::string(buf);
+}
+
 static bool tga_available() { return g_tga_system != nullptr; }
 static int tga_sample_rate() { return g_tga_rate; }
 static int tga_block_size() { return g_tga_block; }
