@@ -129,6 +129,8 @@ static HS_RESULT HS_CALL tga_dosya_ara(void* tutamac, unsigned int konum, void*)
 (ham isaretci, uc dusme yolu) ve ustune bir tane daha: ses yok olurken
 yikicisi kendini dusuruyor, cunku bir ses close() cagrilmadan da olebilir. */
 struct tga_sound;
+static void tga_all_sounds_add(tga_sound* s);
+static void tga_all_sounds_remove(tga_sound* s);
 static void tga_kaydirma_kayit_ekle(tga_sound* s);
 static void tga_kaydirma_kayit_sil(tga_sound* s);
 
@@ -166,6 +168,7 @@ struct tga_sound {
 	tga_sound() : refcount(1), snd(nullptr), channel(nullptr), volume_db(0.0), dsp(nullptr), nesil(0), space(std::make_shared<tga_space_snapshot>()) {}
 
 	~tga_sound() {
+		tga_all_sounds_remove(this);
 		tga_kaydirma_kayit_sil(this);
 		if (mikser) {
 			tga_mikser_uye_sil(mikser, this);
@@ -1452,4 +1455,23 @@ static void tga_kaydirma_update() {
 	}
 }
 
-static tga_sound* tga_sound_factory() { return new tga_sound(); }
+/* Every live sound, for the occlusion refresh: geometry can
+ * change under a playing, stationary sound (a door closing),
+ * and only a registry lets the per-frame update re-query it.
+ * Game thread only, like the slide registry above. */
+static std::vector<tga_sound*> g_tga_all_sounds;
+static void tga_all_sounds_add(tga_sound* s) {
+	if (s) g_tga_all_sounds.push_back(s);
+}
+static void tga_all_sounds_remove(tga_sound* s) {
+	for (size_t i = 0; i < g_tga_all_sounds.size(); i++)
+		if (g_tga_all_sounds[i] == s) {
+			g_tga_all_sounds.erase(g_tga_all_sounds.begin() + i);
+			return;
+		}
+}
+static tga_sound* tga_sound_factory() {
+	tga_sound* s = new tga_sound();
+	tga_all_sounds_add(s);
+	return s;
+}

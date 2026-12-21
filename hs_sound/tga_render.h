@@ -51,6 +51,7 @@ static void tga_update() {
 	400 ms duck lasts 400 ms whether update runs once per frame on a device or
 	once per block in an offline render. */
 	tga_bus_update();
+	tga_occlusion_refresh();
 	/* Kaydirmalar. Bus rampalariyla ayni yerde ve ayni sebeple: zamani DSP
 	saatinden aliyorlar, ama birinin onlari ADIMLAMASI gerekiyor -- yoksa
 	deger yalniz soran biri oldugunda degisir ve fade duyulmaz. */

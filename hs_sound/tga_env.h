@@ -91,6 +91,19 @@ static bool g_tga_env_acildi = false;
 
 static std::mutex g_tga_env_mutex;
 static std::vector<tga_env_wall> g_tga_env_walls;
+/* Bumped on every geometry/material/model change. Occlusion is
+ * computed in set_position, so a wall that appears (or a door
+ * that closes) while listener and source stand still would
+ * otherwise never reach a playing sound: the pool caches the
+ * last position it sent and does not re-send an unchanged one.
+ * tga_occlusion_refresh (tga_uyum.h) watches this counter in
+ * the per-frame update and re-queries only when it moves.
+ * Measured 2026-12-21: wall present, query said 11.4 dB drop,
+ * capture identical to the no-wall reference. */
+static std::atomic<unsigned int> g_tga_env_version{0};
+static void tga_env_bump() {
+	g_tga_env_version.fetch_add(1, std::memory_order_relaxed);
+}
 static std::unordered_map<std::string, tga_env_material> g_tga_env_materials;
 
 /* STW's numbers. The script can move them; these are what a game that says
@@ -123,7 +136,7 @@ static float g_tga_env_max_distance = 0.0f;
  * The wall list stays registered regardless, because env_wall_blame reads it
  * and that diagnostic is what found both the world shell and the sea's edge. */
 static bool g_tga_auto_occ = true;
-static void tga_set_auto_occlusion(bool a) { g_tga_auto_occ = a; }
+static void tga_set_auto_occlusion(bool a) { g_tga_auto_occ = a; tga_env_bump(); }
 static bool tga_get_auto_occlusion() { return g_tga_auto_occ; }
 
 struct tga_occ_result {
@@ -305,8 +318,11 @@ static tga_occ_result tga_env_query(float lx, float ly, float lz,
 /* ---- script face ---- */
 
 static void tga_env_reset() {
-	std::lock_guard<std::mutex> lock(g_tga_env_mutex);
-	g_tga_env_walls.clear();
+	{
+		std::lock_guard<std::mutex> lock(g_tga_env_mutex);
+		g_tga_env_walls.clear();
+	}
+	tga_env_bump();
 }
 
 static bool tga_env_add_material(const std::string& ad, float freq_per_unit,
@@ -319,8 +335,11 @@ static bool tga_env_add_material(const std::string& ad, float freq_per_unit,
 	m.vol_start = vol_start;
 	m.rolloff_freq = rolloff_freq;
 	m.rolloff_vol = rolloff_vol;
-	std::lock_guard<std::mutex> lock(g_tga_env_mutex);
-	g_tga_env_materials[ad] = m;
+	{
+		std::lock_guard<std::mutex> lock(g_tga_env_mutex);
+		g_tga_env_materials[ad] = m;
+	}
+	tga_env_bump();
 	return true;
 }
 
@@ -373,8 +392,11 @@ static bool tga_env_add_material_sa(const std::string& ad,
 	demektir -- negatif oktav uretmek yerine sifir. */
 	if (lowpass < g_tga_env_base) m.freq_per_unit = log2f(g_tga_env_base / lowpass);
 	/* Seviyeye dokunulmuyor: bkz. yukaridaki not. */
-	std::lock_guard<std::mutex> lock(g_tga_env_mutex);
-	g_tga_env_materials[ad] = m;
+	{
+		std::lock_guard<std::mutex> lock(g_tga_env_mutex);
+		g_tga_env_materials[ad] = m;
+	}
+	tga_env_bump();
 	return true;
 }
 
@@ -398,10 +420,11 @@ static bool tga_env_add_wall(float minx, float maxx, float miny, float maxy,
 	transmission three times and dragged the cutoff from 800 Hz to 201 Hz. */
 	if (id >= 0) {
 		for (auto& e : g_tga_env_walls) {
-			if (e.id == id) { e = w; return true; }
+			if (e.id == id) { e = w; tga_env_bump(); return true; }
 		}
 	}
 	g_tga_env_walls.push_back(w);
+	tga_env_bump();
 	return true;
 }
 
@@ -411,6 +434,7 @@ static bool tga_env_remove_wall(int id) {
 	for (size_t i = 0; i < g_tga_env_walls.size(); i++) {
 		if (g_tga_env_walls[i].id == id) {
 			g_tga_env_walls.erase(g_tga_env_walls.begin() + i);
+			tga_env_bump();
 			return true;
 		}
 	}
@@ -424,11 +448,13 @@ static void tga_env_strength_model(float base, float floor_hz) {
 	log2(base / floor). Derived, so moving the base cannot leave a ceiling
 	behind that no longer reaches the floor. */
 	g_tga_env_oct_ceiling = log2f(g_tga_env_base / g_tga_env_floor);
+	tga_env_bump();
 }
 
 static void tga_env_set_distance_gate(float en_az, float en_cok) {
 	if (en_az >= 0.0f) g_tga_env_min_distance = en_az;
 	if (en_cok >= 0.0f) g_tga_env_max_distance = en_cok;
+	tga_env_bump();
 }
 
 static double tga_env_occlusion_freq(double lx, double ly, double lz,

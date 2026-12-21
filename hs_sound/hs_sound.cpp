@@ -381,9 +381,6 @@ plugin_main(nvgt_plugin_shared* shared) {
 	e->RegisterObjectMethod("mixer",
 		"bool set_reverb(float decay_time, float wet = 0.0, float dry = -80.0, float diffusion = 80.0, float density = 60.0, float early_delay = 5.0, float late_delay = 10.0, float hf_reference = 5000.0, float hf_decay_ratio = 50.0, float low_shelf_freq = 250.0, float low_shelf_gain = 0.0, float high_cut = 8000.0, float early_late_mix = 60.0)",
 		asMETHOD(tga_mixer, set_reverb), asCALL_THISCALL);
-	e->RegisterObjectMethod("mixer",
-		"bool set_reverb_rich(float decay_time, float wet = 0.0, float dry = -80.0, float diffusion = 80.0, float density = 60.0, float early_delay = 5.0, float late_delay = 10.0, float hf_reference = 5000.0, float hf_decay_ratio = 50.0, float low_shelf_freq = 250.0, float low_shelf_gain = 0.0, float high_cut = 8000.0, float early_late_mix = 60.0, float room_size = 100.0, float predelay = 0.0, float early_level = 0.0, float late_level = 0.0, float low_decay_ratio = 100.0, float air_absorption = 0.0, float modulation_rate = 0.0, float modulation_depth = 0.0, float stereo_width = 100.0, float wall_absorption = 50.0)",
-		asMETHOD(tga_mixer, set_reverb_rich), asCALL_THISCALL);
 	e->RegisterObjectMethod("mixer", "bool set_reverb_preset(const string &in, float wet = 0.0, float dry = -80.0)", asMETHOD(tga_mixer, set_reverb_preset), asCALL_THISCALL);
 	e->RegisterObjectMethod("mixer", "void remove_reverb()", asMETHOD(tga_mixer, remove_reverb), asCALL_THISCALL);
 	/* DURTU YANITIYLA YANKI, dosya yolundan. Paketten olan iki asiri yukleme

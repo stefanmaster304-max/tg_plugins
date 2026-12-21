@@ -499,30 +499,13 @@ struct tga_mixer {
 	bool set_reverb(float decay, float wet, float dry, float diffusion, float density,
 		float early_delay, float late_delay, float hf_ref, float hf_ratio,
 		float lsf, float lsg, float hcut, float elm) {
-		/* Classic call: rich parameters return to neutral, so a
-		   previous rich zone never leaks into a classic one. */
-		return set_reverb_rich(decay, wet, dry, diffusion, density,
-			early_delay, late_delay, hf_ref, hf_ratio, lsf, lsg,
-			hcut, elm, 100.0f, 0.0f, 0.0f, 0.0f, 100.0f, 0.0f,
-			0.0f, 0.0f, 100.0f, 50.0f);
-	}
-	bool set_reverb_rich(float decay, float wet, float dry, float diffusion, float density,
-		float early_delay, float late_delay, float hf_ref, float hf_ratio,
-		float lsf, float lsg, float hcut, float elm,
-		float room_size, float predelay, float early_level, float late_level,
-		float low_decay_ratio, float air_absorption,
-		float modulation_rate, float modulation_depth,
-		float stereo_width, float wall_absorption) {
 		HS_CHANNELGROUP* g = grup_al();
 		if (!g) return false;
-		char tmp[1024];
+		char tmp[512];
 		std::snprintf(tmp, sizeof(tmp),
-			"reverb:%.6g:%.6g:%.6g:%.6g:%.6g:%.6g:%.6g:%.6g:%.6g:%.6g:%.6g:%.6g:%.6g:%.6g:%.6g:%.6g:%.6g:%.6g:%.6g:%.6g:%.6g:%.6g:%.6g",
+			"reverb:%.6g:%.6g:%.6g:%.6g:%.6g:%.6g:%.6g:%.6g:%.6g:%.6g:%.6g:%.6g:%.6g",
 			decay, early_delay, late_delay, hf_ref, hf_ratio, diffusion, density,
-			lsf, lsg, hcut, elm, wet, dry,
-			room_size, predelay, early_level, late_level,
-			low_decay_ratio, air_absorption, modulation_rate,
-			modulation_depth, stereo_width, wall_absorption);
+			lsf, lsg, hcut, elm, wet, dry);
 		std::vector<std::string> a = tga_fx_bol(std::string(tmp));
 		const bool taze = (!yanki || !yanki_sfx);
 		if (taze) {
@@ -558,13 +541,6 @@ struct tga_mixer {
 		if (ad == "forest")     return set_reverb(1500, wet, dry, 40,  30,  50, 80, 2000, 20, 150, -10, 3000, 80);
 		if (ad == "tunnel")     return set_reverb(3000, wet, dry, 50,  70,  10, 40, 4000, 45, 250,   0, 5000, 45);
 		if (ad == "underwater") return set_reverb(2000, wet, dry, 70,  90,  5,  15, 1500, 80, 100,   0, 2000, 50);
-		/* Rich presets: the extra parameters are part of the room,
-		   not decoration (cathedral is a bigger, more reflective
-		   space with a longer low tail; studio is small and dry). */
-		if (ad == "cathedral") return set_reverb_rich(6500, wet, dry, 95, 100, 35, 80, 4000, 55, 180, 3, 5500, 35, 260, 45, -3, 4, 135, 35, 0.12f, 18, 150, 25);
-		if (ad == "wooden_room") return set_reverb_rich(900, wet, dry, 75, 70, 8, 18, 4500, 45, 220, 2, 6500, 65, 70, 5, 2, -2, 80, 15, 0, 0, 90, 65);
-		if (ad == "marble_hall") return set_reverb_rich(3200, wet, dry, 90, 95, 18, 45, 6500, 70, 200, 0, 9000, 45, 170, 20, 3, 2, 110, 10, 0.08f, 10, 130, 15);
-		if (ad == "small_studio") return set_reverb_rich(650, wet, dry, 85, 80, 4, 8, 5500, 40, 250, -2, 7000, 70, 45, 2, -2, -4, 65, 45, 0, 0, 80, 85);
 		/* Bilinmeyen ad REDDEDILIYOR ve yanki OLDUGU GIBI KALIYOR: sessizce
 		bir sey secmek ya da yankiyi kaldirmak, yazim hatasini "oda yanlis
 		duyuluyor" diye kulakla aranan bir kusura cevirirdi. */
