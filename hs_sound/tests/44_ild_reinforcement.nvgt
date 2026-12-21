@@ -1,0 +1,52 @@
+#pragma namespace sound upcoming
+#pragma plugin hs_sound
+#pragma console
+#include "_harness.nvgt"
+
+/* ILD REINFORCEMENT (Jardel 2026-12-21): the default HRTF
+ * measures only ~2.1 dB side ILD offline; the engine adds
+ * ear gains (default +6 dB at the side, sin(azimuth) and
+ * near-field blend scaled, per-sample smoothed). This test
+ * pins the API and renders right/left/front with boost on
+ * and off; ild_kontrol.py reads the wavs and proves the
+ * side ILD grew by about the boost and front stayed put. */
+
+void render_one(string outfile, double x, double y, double boost)
+{
+tga_engine_init_offline(outfile);
+tga_set_ild_boost_db(boost);
+tga_set_listener(0,0,0,0);
+sound@ s=sound();
+if(!s.load("audio/tone440_st_48k_10s.wav"))
+{
+println("YUKLENEMEDI");
+tga_engine_shutdown();
+return;
+}
+s.volume=-12.0;
+s.set_position(x,y,0);
+s.play();
+tga_render(1000);
+s.close();
+tga_engine_shutdown();
+}
+
+void main()
+{
+section("api");
+check_near(tga_get_ild_boost_db(),6.0,0.001,"varsayilan 6 dB");
+tga_set_ild_boost_db(0);
+check_near(tga_get_ild_boost_db(),0.0,0.001,"sifir ham HRTF");
+tga_set_ild_boost_db(99);
+check_near(tga_get_ild_boost_db(),24.0,0.001,"tavan 24 dB");
+tga_set_ild_boost_db(6);
+
+section("render sag sol on, boost acik ve kapali");
+render_one("out/44_sag_boost.wav",5,0,6);
+render_one("out/44_sag_ham.wav",5,0,0);
+render_one("out/44_sol_boost.wav",-5,0,6);
+render_one("out/44_on_boost.wav",0,5,6);
+render_one("out/44_on_ham.wav",0,5,0);
+check(true,"renderler tamamlandi");
+ozet();
+}

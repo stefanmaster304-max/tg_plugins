@@ -674,6 +674,27 @@ static double tga_get_blend_distance() {
 	return (double)g_tga_blend_distance.load(std::memory_order_relaxed);
 }
 
+/* ILD REINFORCEMENT (Jardel 2026-12-21): measured offline with
+ * pink noise at distance 5, the default HRTF gives only about
+ * 2.1 dB of interaural level difference at the side, which is
+ * why left/right felt weak next to King Audio. This adds ear
+ * gains on top of the binaural image: half the boost up on the
+ * near ear, half down on the far ear, following sin(azimuth)
+ * and the near-field blend, smoothed per sample so crossing
+ * the centreline never clicks. 6 dB at the side by default;
+ * 0 restores the raw HRTF exactly. Front/back and up/down
+ * cues are the game's directional shelf (sound_pool). */
+static std::atomic<float> g_tga_ild_boost_db{6.0f};
+static void tga_set_ild_boost_db(double db) {
+	float v = (float)db;
+	if (!(v >= 0.0f)) v = 0.0f;
+	if (v > 24.0f) v = 24.0f;
+	g_tga_ild_boost_db.store(v, std::memory_order_relaxed);
+}
+static double tga_get_ild_boost_db() {
+	return (double)g_tga_ild_boost_db.load(std::memory_order_relaxed);
+}
+
 /* INSTANT function of position: no smoothing, no threshold.
  *
  * That is the whole difference from the engine this replaced. king smoothed
@@ -917,6 +938,8 @@ struct tga_dsp_state {
 	processed, so a sound's first blocks adopt their values instead of gliding
 	in from no occlusion. */
 	float steam_g[3] = {1.0f, 1.0f, 1.0f};
+	/* ILD reinforcement ear gains, smoothed per sample. */
+	float ild_gl = 1.0f, ild_gr = 1.0f;
 	bool steam_acik = false;
 	bool steam_gecerli = false;
 	unsigned int bloklar = 0;
@@ -1364,6 +1387,41 @@ static HS_RESULT tga_dsp_stereo_isle(tga_dsp_state* st, const float* inbuffer,
 static HS_RESULT tga_dsp_mono_isle(tga_dsp_state* st, const float* inbuffer,
 	float* outbuffer, unsigned int length, int inchannels);
 
+/* Ear gains after the mono/stereo chain, one place for both.
+ * Direction is the same unit vector the chains hand Steam
+ * Audio (pan included); dx is sin(azimuth) for a unit vector
+ * in listener space. Unpositioned sounds and boost 0 are
+ * untouched, sample for sample. */
+static void tga_ild_apply(tga_dsp_state* st, float* outbuffer,
+	unsigned int length) {
+	const float boost = g_tga_ild_boost_db.load(
+		std::memory_order_relaxed);
+	if (!st || !st->space || !(boost > 0.0f)) return;
+	if (!st->space->positioned.load(std::memory_order_relaxed))
+		return;
+	const float sx = st->space->x.load(std::memory_order_relaxed);
+	const float sy = st->space->y.load(std::memory_order_relaxed);
+	const float sz = st->space->z.load(std::memory_order_relaxed);
+	float dx = 0.0f, dy = 0.0f, dz = -1.0f;
+	tga_relative_direction(sx, sy, sz, dx, dy, dz);
+	tga_pan_rotate(st->space->pan.load(std::memory_order_relaxed),
+		dx, dy, dz);
+	const float blend = tga_blend_for(sx, sy, sz,
+		st->space->pan_step.load(std::memory_order_relaxed));
+	const float half_db = boost * 0.5f * dx * blend;
+	const float target_r = powf(10.0f, half_db / 20.0f);
+	const float target_l = powf(10.0f, -half_db / 20.0f);
+	/* ~5 ms smoothing at 48 kHz, per sample: a source
+	 * crossing the centreline glides, never steps. */
+	const float coef = 0.004f;
+	for (unsigned int i = 0; i < length; i++) {
+		st->ild_gl += (target_l - st->ild_gl) * coef;
+		st->ild_gr += (target_r - st->ild_gr) * coef;
+		outbuffer[i * 2 + 0] *= st->ild_gl;
+		outbuffer[i * 2 + 1] *= st->ild_gr;
+	}
+}
+
 static HS_RESULT HS_CALL tga_dsp_read_cb(HS_DSP_STATE* dsp_state,
 	float* inbuffer, float* outbuffer, unsigned int length,
 	int inchannels, int* outchannels) {
@@ -1494,10 +1552,11 @@ static HS_RESULT HS_CALL tga_dsp_read_cb(HS_DSP_STATE* dsp_state,
 	The flag comes from the file, not from inchannels - that is 2 for mono
 	files too (see tga_dsp_init_desc) - and a stereo state must never reach the
 	mono chain, whose buffers it built with two channels. */
-	if (st->stereo) {
-		return tga_dsp_stereo_isle(st, inbuffer, outbuffer, length, inchannels);
-	}
-	return tga_dsp_mono_isle(st, inbuffer, outbuffer, length, inchannels);
+	HS_RESULT ild_result = st->stereo
+		? tga_dsp_stereo_isle(st, inbuffer, outbuffer, length, inchannels)
+		: tga_dsp_mono_isle(st, inbuffer, outbuffer, length, inchannels);
+	tga_ild_apply(st, outbuffer, length);
+	return ild_result;
 }
 
 /* The mono chain, moved out of tga_dsp_read_cb unchanged. Same guarantees as
