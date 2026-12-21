@@ -23,6 +23,18 @@
  *                   8 lowshelfgain dB [-36..12]=0     9 highcut Hz [20..20000]=20000
  *                  10 earlylatemix % [0..100]=50 (100 = all early, 0 = all late)
  *                  11 wetlevel dB [-80..20]=-6       12 drylevel dB [-80..20]=0
+ *                  HS Sound rich extension (indices 13..22; every default
+ *                  below is neutral and reproduces the 13-parameter sound):
+ *                  13 roomsize % [10..300]=100 (linear comb/allpass scale)
+ *                  14 predelay ms [0..500]=0
+ *                  15 earlylevel dB [-60..12]=0  16 latelevel dB [-60..12]=0
+ *                  17 lowdecayratio % [10..200]=100 (low-band RT60 ratio)
+ *                  18 airabsorption % [0..100]=0 (extra HF tail damping)
+ *                  19 modulationrate Hz [0..5]=0
+ *                  20 modulationdepth % [0..100]=0 (delay-line modulation)
+ *                  21 stereowidth % [0..200]=100 (wet mid/side width)
+ *                  22 wallabsorption % [0..100]=50 (50 neutral; lower is
+ *                     more reflective, higher is more absorptive)
  *  Echo             0 delay ms [10..5000]=500  1 feedback % [0..100]=50
  *                   2 drylevel dB [-80..10]=0 3 wetlevel dB [-80..10]=0
  *                   4* delaychangemode [0..2]=0 (0 fade, 1 lerp/glide, 2 jump)
@@ -149,6 +161,11 @@ enum : int {
 	HSFX_REVERB_DENSITY = 6, HSFX_REVERB_LOWSHELFFREQUENCY = 7, HSFX_REVERB_LOWSHELFGAIN = 8,
 	HSFX_REVERB_HIGHCUT = 9, HSFX_REVERB_EARLYLATEMIX = 10, HSFX_REVERB_WETLEVEL = 11,
 	HSFX_REVERB_DRYLEVEL = 12,
+	HSFX_REVERB_ROOMSIZE = 13, HSFX_REVERB_PREDELAY = 14,
+	HSFX_REVERB_EARLYLEVEL = 15, HSFX_REVERB_LATELEVEL = 16,
+	HSFX_REVERB_LOWDECAYRATIO = 17, HSFX_REVERB_AIRABSORPTION = 18,
+	HSFX_REVERB_MODULATIONRATE = 19, HSFX_REVERB_MODULATIONDEPTH = 20,
+	HSFX_REVERB_STEREOWIDTH = 21, HSFX_REVERB_WALLABSORPTION = 22,
 
 	HSFX_ECHO_DELAY = 0, HSFX_ECHO_FEEDBACK = 1, HSFX_ECHO_DRYLEVEL = 2,
 	HSFX_ECHO_WETLEVEL = 3, HSFX_ECHO_DELAYCHANGEMODE = 4,
@@ -396,15 +413,18 @@ private:
 	float single_last_[4] = {-1e30f, -1e30f, -1e30f, -1e30f};
 	float onepole_state_[2] = {0, 0};
 	/* reverb */
-	struct Comb { std::vector<float> buf; int idx = 0; float store = 0; };
+	struct Comb { std::vector<float> buf; int idx = 0; float store = 0; float low_state = 0; };
 	struct Allpass { std::vector<float> buf; int idx = 0; };
 	Comb combs_[2][8];
 	Allpass allpasses_[2][4];
 	DelayLine predelay_[2];
 	float dc_x_[2] = {0, 0}, dc_y_[2] = {0, 0};
 	float comb_len_sec_[8] = {0};
+	int comb_base_len_[2][8] = {};
+	int allpass_base_len_[2][4] = {};
+	double rev_mod_phase_ = 0.0;
 	float rev_g_[8] = {0}, rev_damp_ = 0.0f;
-	float rev_cache_key_[3] = {-1e30f, -1e30f, -1e30f};
+	float rev_cache_key_[4] = {-1e30f, -1e30f, -1e30f, -1e30f};
 	/* convolution */
 	static constexpr int kConvBlock = 512;
 	int ir_channels_ = 0;
@@ -423,6 +443,7 @@ private:
 
 	/* per-type process helpers */
 	void process_reverb(float* io, int frames, int ch);
+	float read_reverb_line(const std::vector<float>& buf, int write_idx, float delay) const;
 	void process_echo(float* io, int frames, int ch, bool it);
 	void process_modulated(float* io, int frames, int ch, bool flange);
 	void process_pitch(float* io, int frames, int ch);
@@ -440,7 +461,12 @@ inline const ParamSpec* fx_specs(FxType t, int& count) {
 		{5000,20,20000,false,true},{50,10,100,false,false},{100,10,100,false,false},
 		{100,10,100,false,false},{250,20,1000,false,true},{0,-36,12,false,false},
 		{20000,20,20000,false,true},{50,0,100,false,false},{-6,-80,20,false,false},
-		{0,-80,20,false,false}};
+		{0,-80,20,false,false},
+		{100,10,300,false,true},{0,0,500,false,false},
+		{0,-60,12,false,false},{0,-60,12,false,false},
+		{100,10,200,false,true},{0,0,100,false,false},
+		{0,0,5,false,false},{0,0,100,false,false},
+		{100,0,200,false,false},{50,0,100,false,false}};
 	static const S echo[] = {
 		{500,10,5000,false,true},{50,0,100,false,false},{0,-80,10,false,false},
 		{0,-80,10,false,false},{0,0,2,true,false}};
@@ -507,7 +533,7 @@ inline const ParamSpec* fx_specs(FxType t, int& count) {
 		{0,0,14,true,false},{8000,20,22000,false,true},{0.707f,0.1f,10,false,true},{0,-30,30,false,false},
 		{0,0,14,true,false},{8000,20,22000,false,true},{0.707f,0.1f,10,false,true},{0,-30,30,false,false}};
 	switch (t) {
-	case FxType::SfxReverb: count = 13; return reverb;
+	case FxType::SfxReverb: count = 23; return reverb;
 	case FxType::Echo: count = 5; return echo;
 	case FxType::MultibandEq: count = 20; return multiband;
 	case FxType::Chorus: count = 3; return chorus;
@@ -583,16 +609,27 @@ inline void Fx::init_state() {
 		for (int c = 0; c < 2; c++) {
 			for (int i = 0; i < 8; i++) {
 				int len = (int)std::lround(comb_base[i] * scale) + (c ? 23 : 0);
-				combs_[c][i].buf.assign((size_t)len, 0.0f);
+				comb_base_len_[c][i] = len;
+				/* Room size up to 300% plus modulation headroom.
+				   The write index walks the whole capacity and the
+				   read delay is fractional, so changing room size
+				   never reallocates or jumps the write pointer. */
+				int capacity = len * 3 + (int)std::lround(0.001f * (float)sr) + 8;
+				combs_[c][i].buf.assign((size_t)capacity, 0.0f);
 				combs_[c][i].idx = 0; combs_[c][i].store = 0;
+				combs_[c][i].low_state = 0;
 				if (c == 0) comb_len_sec_[i] = (float)len / (float)sr;
 			}
 			for (int i = 0; i < 4; i++) {
 				int len = (int)std::lround(ap_base[i] * scale) + (c ? 23 : 0);
-				allpasses_[c][i].buf.assign((size_t)len, 0.0f);
+				allpass_base_len_[c][i] = len;
+				int capacity = len * 3 + (int)std::lround(0.001f * (float)sr) + 8;
+				allpasses_[c][i].buf.assign((size_t)capacity, 0.0f);
 				allpasses_[c][i].idx = 0;
 			}
-			predelay_[c].init(sr / 2 + 64); /* early 300ms + late 100ms */
+			/* Early taps at room 300%: 300ms*3.07*3 + spread,
+			   plus 500ms predelay; late feed needs less. */
+			predelay_[c].init((int)std::lround(3.4f * (float)sr) + 64);
 		}
 		break;
 	}
@@ -647,6 +684,9 @@ inline void Fx::reset() {
 	gain_state_[0] = gain_state_[1] = 1.0f;
 	prev_in_[0] = prev_in_[1] = 0.0f;
 	onepole_state_[0] = onepole_state_[1] = 0.0f;
+	rev_mod_phase_ = 0.0;
+	rev_cache_key_[0] = rev_cache_key_[1] = -1e30f;
+	rev_cache_key_[2] = rev_cache_key_[3] = -1e30f;
 	dc_x_[0] = dc_x_[1] = dc_y_[0] = dc_y_[1] = 0.0f;
 	echo_fade_from_ms_ = -1.0f;
 	echo_last_delay_ms_ = -1.0f;
@@ -657,6 +697,7 @@ inline void Fx::reset() {
 		for (int i = 0; i < 8; i++) {
 			std::fill(combs_[c][i].buf.begin(), combs_[c][i].buf.end(), 0.0f);
 			combs_[c][i].idx = 0; combs_[c][i].store = 0;
+			combs_[c][i].low_state = 0;
 		}
 		for (int i = 0; i < 4; i++) {
 			std::fill(allpasses_[c][i].buf.begin(), allpasses_[c][i].buf.end(), 0.0f);
@@ -1160,6 +1201,33 @@ inline void Fx::process_filters(float* io, int frames, int channels) {
  * tail). diffusion sets the allpass feedback; density scales how many
  * combs/taps carry energy (sparse = fewer, more distinct reflections).
  * Wet path then goes through the low shelf and the high-cut lowpass. */
+/* Fractional circular read for the variable-length reverb lines.
+ * idx is the next write position, so delay is measured back from the
+ * most recently written sample. Catmull-Rom interpolation keeps a
+ * moving read (room-size change or modulation) from stepping. */
+inline float Fx::read_reverb_line(const std::vector<float>& buf,
+	int write_idx, float delay) const
+{
+	int n = (int)buf.size();
+	if (n <= 4) return 0.0f;
+	if (!(delay >= 1.0f)) delay = 1.0f;
+	if (delay > (float)n - 3.0f) delay = (float)n - 3.0f;
+	int i = (int)std::floor(delay);
+	float f = delay - (float)i;
+	int base = write_idx - i;
+	auto at = [&](int pos) {
+		int p = pos % n;
+		if (p < 0) p += n;
+		return buf[(size_t)p];
+	};
+	float y0 = at(base + 1), y1 = at(base), y2 = at(base - 1), y3 = at(base - 2);
+	float c0 = y1;
+	float c1 = 0.5f * (y2 - y0);
+	float c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3;
+	float c3 = -0.5f * y0 + 1.5f * y1 - 1.5f * y2 + 0.5f * y3;
+	return ((c3 * f + c2) * f + c1) * f + c0;
+}
+
 inline void Fx::process_reverb(float* io, int frames, int channels) {
 	/* early reflection tap times (multiples of earlydelay + fixed spread)
 	 * and gains; density fades the later taps in/out. */
@@ -1177,28 +1245,50 @@ inline void Fx::process_reverb(float* io, int frames, int channels) {
 		float elm = p(HSFX_REVERB_EARLYLATEMIX) * 0.01f; /* 1 = all early */
 		float wet_g = detail::db_to_lin(p(HSFX_REVERB_WETLEVEL));
 		float dry_g = detail::db_to_lin(p(HSFX_REVERB_DRYLEVEL));
+		/* Rich extension. Defaults are neutral: room 100%, no extra
+		   predelay, 0 dB early/late, low ratio 100%, no air, no
+		   modulation, width 100%, wall absorption 50%. */
+		float room_scale = p(HSFX_REVERB_ROOMSIZE) * 0.01f;
+		float predelay_ms = p(HSFX_REVERB_PREDELAY);
+		float early_level_g = detail::db_to_lin(p(HSFX_REVERB_EARLYLEVEL));
+		float late_level_g = detail::db_to_lin(p(HSFX_REVERB_LATELEVEL));
+		float low_ratio = p(HSFX_REVERB_LOWDECAYRATIO) * 0.01f;
+		float air = p(HSFX_REVERB_AIRABSORPTION) * 0.01f;
+		float mod_rate = p(HSFX_REVERB_MODULATIONRATE);
+		float mod_depth = p(HSFX_REVERB_MODULATIONDEPTH) * 0.01f;
+		float stereo_width = p(HSFX_REVERB_STEREOWIDTH) * 0.01f;
+		float wall_delta = (p(HSFX_REVERB_WALLABSORPTION) - 50.0f) * 0.02f;
+		if (mod_rate > 0.0f && mod_depth > 0.0f) {
+			rev_mod_phase_ += (double)mod_rate / (double)sr_;
+			if (rev_mod_phase_ >= 1.0) rev_mod_phase_ -= std::floor(rev_mod_phase_);
+		}
 		/* Damping pole solved from the spec: at hfreference the tail
 		 * must decay with RT60 = hfdecayratio * decaytime. Per average
 		 * comb period the extra attenuation needed there is
 		 * E = 10^(-3*T/decay * (1/ratio - 1)); solve the one-pole
-		 * magnitude |H(hf_ref)| = E for its pole coefficient. */
+		 * magnitude |H(hf_ref)| = E for its pole coefficient. Room
+		 * size scales the real comb period, so feedback is solved
+		 * again for the scaled period and decaytime stays RT60. */
 		float damp = rev_damp_;
 		bool rev_stale = std::fabs(rev_cache_key_[0] - decay_sec) > 1e-6f
 			|| std::fabs(rev_cache_key_[1] - hf_ratio) > 1e-6f
-			|| std::fabs(rev_cache_key_[2] - hf_ref) > 1e-3f;
+			|| std::fabs(rev_cache_key_[2] - hf_ref) > 1e-3f
+			|| std::fabs(rev_cache_key_[3] - room_scale) > 1e-6f;
 		if (rev_stale) {
 			rev_cache_key_[0] = decay_sec;
 			rev_cache_key_[1] = hf_ratio;
 			rev_cache_key_[2] = hf_ref;
+			rev_cache_key_[3] = room_scale;
 			for (int i = 0; i < 8; i++)
 				rev_g_[i] = std::min(0.98f,
-					std::pow(10.0f, -3.0f * comb_len_sec_[i] / decay_sec));
+					std::pow(10.0f, -3.0f * comb_len_sec_[i]
+						* room_scale / decay_sec));
 			damp = 0.0f;
 		}
 		if (rev_stale && hf_ratio < 0.999f) {
 			float t_avg = 0.0f;
 			for (int i = 0; i < 8; i++) t_avg += comb_len_sec_[i];
-			t_avg /= 8.0f;
+			t_avg = t_avg / 8.0f * room_scale;
 			float extra = std::pow(10.0f,
 				-3.0f * t_avg / decay_sec * (1.0f / hf_ratio - 1.0f));
 			float w = 2.0f * detail::kPi
@@ -1217,7 +1307,31 @@ inline void Fx::process_reverb(float* io, int frames, int channels) {
 			damp = detail::clampf(damp, 0.0f, 0.95f);
 		}
 		if (rev_stale) rev_damp_ = damp;
-		float ap_g = 0.1f + 0.6f * diffusion;
+		/* Air absorption is progressive HF loss in the circulating
+		   tail. Wall absorption also moves the same damping, plus
+		   early-reflection strength and allpass diffusion below:
+		   reflective walls (below 50) return brighter, stronger
+		   early energy; absorptive walls (above 50) swallow it. */
+		float damp_eff = damp;
+		if (air > 0.0f)
+			damp_eff = 1.0f - (1.0f - damp_eff) * (1.0f - 0.10f * air);
+		if (wall_delta > 0.0f)
+			damp_eff = 1.0f - (1.0f - damp_eff) * (1.0f - 0.15f * wall_delta);
+		else if (wall_delta < 0.0f)
+			damp_eff *= (1.0f + 0.5f * wall_delta);
+		damp_eff = detail::clampf(damp_eff, 0.0f, 0.97f);
+		float wall_early_g = std::pow(10.0f, -wall_delta * 3.0f / 20.0f);
+		float ap_g = detail::clampf(0.1f + 0.6f * diffusion
+			- 0.12f * wall_delta, 0.02f, 0.85f);
+		/* Low-band decay: split each comb's damped feedback into
+		   low/high at the low-shelf frequency. The low part gets
+		   the extra per-period factor that makes its RT60 equal
+		   decaytime * lowdecayratio; at 100% the factor is 1 and
+		   low + high is exactly the old feedback signal. */
+		float low_cut = detail::clampf(p(HSFX_REVERB_LOWSHELFFREQUENCY),
+			80.0f, 1000.0f);
+		float low_alpha = 1.0f - std::exp(-2.0f * detail::kPi
+			* low_cut / (float)sr_);
 		float in[2] = {0, 0};
 		for (int c = 0; c < channels; c++)
 			in[c] = detail::sanitize(io[f * channels + c]);
@@ -1226,42 +1340,85 @@ inline void Fx::process_reverb(float* io, int frames, int channels) {
 		float wet_out[2] = {0, 0};
 		for (int c = 0; c < 2; c++) {
 			predelay_[c].write(src[c]);
-			/* early reflections */
+			/* Early reflections: predelay shifts the whole room,
+			   room size stretches the reflection spacing. */
 			float early = 0.0f;
 			for (int t = 0; t < 6; t++) {
-				float tap_ms = early_ms * tap_mult[t] + 3.0f * (float)t;
+				float tap_ms = predelay_ms
+					+ (early_ms * tap_mult[t] + 3.0f * (float)t)
+					* room_scale;
 				float tap_w = detail::clampf(density * 6.0f - (float)t, 0.0f, 1.0f);
 				early += predelay_[c].read(tap_ms * 0.001f * (float)sr_)
 					* tap_gain[t] * tap_w;
 			}
-			early *= 0.30f;
-			/* late: combs fed after latedelay, cross-mixed a little */
+			early *= 0.30f * early_level_g * wall_early_g;
+			/* late: combs fed after predelay + early + late delay */
 			float late_in = predelay_[c].read(
-				(early_ms + late_ms) * 0.001f * (float)sr_) * 0.09f;
+				(predelay_ms + early_ms + late_ms)
+				* 0.001f * (float)sr_) * 0.09f;
 			float late = 0.0f;
 			for (int i = 0; i < 8; i++) {
 				Comb& comb = combs_[c][i];
 				float comb_w = detail::clampf(density * 8.0f - (float)i, 0.0f, 1.0f);
 				float g = rev_g_[i];
-				float out = comb.buf[(size_t)comb.idx];
+				float delay = (float)comb_base_len_[c][i] * room_scale;
+				if (mod_rate > 0.0f && mod_depth > 0.0f) {
+					double ph = rev_mod_phase_
+						+ 0.125 * (double)i + (c ? 0.25 : 0.0);
+					delay += (float)std::sin(2.0 * detail::kPi * ph)
+						* mod_depth * 0.00035f * (float)sr_;
+				}
+				float out = read_reverb_line(comb.buf, comb.idx, delay);
 				comb.store = detail::flush_denormal(
-					out * (1.0f - damp) + comb.store * damp);
+					out * (1.0f - damp_eff) + comb.store * damp_eff);
+				float feedback = comb.store;
+				if (low_ratio != 1.0f) {
+					comb.low_state = detail::flush_denormal(
+						comb.low_state + low_alpha
+						* (comb.store - comb.low_state));
+					float period = comb_len_sec_[i] * room_scale;
+					float low_factor = std::pow(10.0f,
+						-3.0f * period / decay_sec
+						* (1.0f / low_ratio - 1.0f));
+					feedback = (comb.store - comb.low_state)
+						+ comb.low_state * low_factor;
+				} else {
+					comb.low_state = comb.store;
+				}
 				comb.buf[(size_t)comb.idx] = detail::flush_denormal(
-					late_in + comb.store * g);
-				comb.idx = (comb.idx + 1) % (int)comb.buf.size();
+					late_in + feedback * g);
+				comb.idx++;
+				if (comb.idx >= (int)comb.buf.size()) comb.idx = 0;
 				late += out * comb_w;
 			}
-			late *= 0.30f;
+			late *= 0.30f * late_level_g;
 			for (int i = 0; i < 4; i++) {
 				Allpass& ap = allpasses_[c][i];
-				float buf_out = ap.buf[(size_t)ap.idx];
+				float delay = (float)allpass_base_len_[c][i] * room_scale;
+				if (mod_rate > 0.0f && mod_depth > 0.0f) {
+					double ph = rev_mod_phase_
+						+ 0.17 * (double)i + (c ? 0.31 : 0.0);
+					delay += (float)std::sin(2.0 * detail::kPi * ph)
+						* mod_depth * 0.0002f * (float)sr_;
+				}
+				float buf_out = read_reverb_line(ap.buf, ap.idx, delay);
 				float y = -late + buf_out;
 				ap.buf[(size_t)ap.idx] = detail::flush_denormal(late + buf_out * ap_g);
-				ap.idx = (ap.idx + 1) % (int)ap.buf.size();
+				ap.idx++;
+				if (ap.idx >= (int)ap.buf.size()) ap.idx = 0;
 				late = y;
 			}
 			/* equal-power early/late blend */
 			wet_out[c] = early * std::sqrt(elm) + late * std::sqrt(1.0f - elm);
+		}
+		/* Wet stereo width by mid/side. 100% is identity, 0% is a
+		   mono tail, 200% doubles the side signal. Mono output is
+		   untouched so width never changes a mono render. */
+		if (channels == 2 && stereo_width != 1.0f) {
+			float mid = 0.5f * (wet_out[0] + wet_out[1]);
+			float side = 0.5f * (wet_out[0] - wet_out[1]) * stereo_width;
+			wet_out[0] = mid + side;
+			wet_out[1] = mid - side;
 		}
 		/* wet tone: low shelf then high cut (coefficients follow the
 		 * smoothed parameters, updated only when they actually move) */
@@ -1269,8 +1426,8 @@ inline void Fx::process_reverb(float* io, int frames, int channels) {
 		float lsg = p(HSFX_REVERB_LOWSHELFGAIN);
 		float hcut = p(HSFX_REVERB_HIGHCUT);
 		if (std::fabs(single_last_[0] - lsf) > lsf * 1e-4f
-				|| std::fabs(single_last_[1] - lsg) > 1e-4f
-				|| std::fabs(single_last_[2] - hcut) > hcut * 1e-4f) {
+			|| std::fabs(single_last_[1] - lsg) > 1e-4f
+			|| std::fabs(single_last_[2] - hcut) > hcut * 1e-4f) {
 			single_last_[0] = lsf; single_last_[1] = lsg; single_last_[2] = hcut;
 			detail::biquad_coeffs(single_[0], 3, lsf, 0.7071f, lsg, (float)sr_);
 			detail::biquad_coeffs(single_[1], 1, hcut, 0.7071f, 0, (float)sr_);

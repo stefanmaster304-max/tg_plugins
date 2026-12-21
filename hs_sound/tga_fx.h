@@ -241,6 +241,21 @@ static void tga_fx_param_uygula(HS_DSP* dsp, const std::string& ad,
 		tga_fx_f(dsp, HS_DSP_SFXREVERB_EARLYLATEMIX, a, b + 11);
 		tga_fx_f(dsp, HS_DSP_SFXREVERB_WETLEVEL, a, b + 12);
 		tga_fx_f(dsp, HS_DSP_SFXREVERB_DRYLEVEL, a, b + 13);
+		/* HS Sound rich extension: optional tokens after the
+		   thirteen classic parameters, in this exact order.
+		   A short old spec leaves the neutral defaults in place;
+		   an older engine reading a long spec ignores the extra
+		   tokens because it only reads the first thirteen. */
+		tga_fx_f(dsp, HS_DSP_SFXREVERB_ROOMSIZE, a, b + 14);
+		tga_fx_f(dsp, HS_DSP_SFXREVERB_PREDELAY, a, b + 15);
+		tga_fx_f(dsp, HS_DSP_SFXREVERB_EARLYLEVEL, a, b + 16);
+		tga_fx_f(dsp, HS_DSP_SFXREVERB_LATELEVEL, a, b + 17);
+		tga_fx_f(dsp, HS_DSP_SFXREVERB_LOWDECAYRATIO, a, b + 18);
+		tga_fx_f(dsp, HS_DSP_SFXREVERB_AIRABSORPTION, a, b + 19);
+		tga_fx_f(dsp, HS_DSP_SFXREVERB_MODULATIONRATE, a, b + 20);
+		tga_fx_f(dsp, HS_DSP_SFXREVERB_MODULATIONDEPTH, a, b + 21);
+		tga_fx_f(dsp, HS_DSP_SFXREVERB_STEREOWIDTH, a, b + 22);
+		tga_fx_f(dsp, HS_DSP_SFXREVERB_WALLABSORPTION, a, b + 23);
 	} else if (ad == "echo") {
 		tga_fx_f(dsp, HS_DSP_ECHO_DELAY, a, b + 1);
 		tga_fx_f(dsp, HS_DSP_ECHO_FEEDBACK, a, b + 2);
