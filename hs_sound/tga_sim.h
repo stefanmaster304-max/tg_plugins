@@ -479,7 +479,7 @@ static void tga_yeni_threadler_dusuk(const std::vector<DWORD>& once) {
 	tga_thread_kimlikleri(sonra);
 	for (size_t i = 0; i < sonra.size(); i++) {
 		if (std::find(once.begin(), once.end(), sonra[i]) != once.end()) continue;
-		HANDLE t = OpenThread(THREAD_SET_LIMITED_INFORMATION, FALSE, sonra[i]);
+		HANDLE t = OpenThread(THREAD_SET_LIMITED_INFORMATION, false, sonra[i]);
 		if (!t) continue;
 		SetThreadPriority(t, THREAD_PRIORITY_BELOW_NORMAL);
 		CloseHandle(t);
