@@ -51,6 +51,7 @@
 #include <SDL3/SDL_events.h>
 #include <SDL3/SDL_hints.h>
 #include <SDL3/SDL_init.h>
+#include <SDL3/SDL_error.h>
 #endif
 
 #define HS_CALL
@@ -851,27 +852,78 @@ static void SDLCALL sdl_out_cb(void* userdata, SDL_AudioStream* stream,
 		done += n;
 	}
 }
+/* Last output-open failure, in words: stage plus the SDL error.
+   A bare false here muted a whole game with no diagnosable
+   reason (New World, 2026-12-21), so every failure path records
+   exactly what SDL said. */
+static std::string g_hs_last_output_error;
 static bool sdl_open_output(HS_SYSTEM* sys) {
 	if (!sys->sdl_audio_init) {
 		SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "512");
-		if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) return false;
+		if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {
+			g_hs_last_output_error =
+				std::string("SDL_InitSubSystem(audio): ")
+				+ SDL_GetError();
+			return false;
+		}
 		sys->sdl_audio_init = true;
 	}
 	int count = 0;
 	SDL_AudioDeviceID* devs = SDL_GetAudioPlaybackDevices(&count);
+	/* Candidates in order: the chosen/default device first,
+	   then every other playback device the system lists. A
+	   default device that is busy, exclusive-mode or gone must
+	   not mute the game when another output works. For each
+	   device, the engine format first, then the device native
+	   format (SDL converts), so a format refusal is not fatal
+	   either. */
+	std::vector<SDL_AudioDeviceID> candidates;
 	SDL_AudioDeviceID want = SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK;
-	if (devs && sys->out_device_index >= 0 &&
+	if (devs && sys->out_device_index > 0 &&
 			sys->out_device_index < count)
 		want = devs[sys->out_device_index];
-	if (devs) SDL_free(devs);
-	SDL_AudioSpec spec{SDL_AUDIO_F32, 2, sys->rate};
-	SDL_AudioStream* st = SDL_OpenAudioDeviceStream(want, &spec,
-		sdl_out_cb, sys);
-	if (!st) return false;
-	sys->out_stream = st;
-	sys->out_device = SDL_GetAudioStreamDevice(st);
-	SDL_ResumeAudioStreamDevice(st);
-	return true;
+	candidates.push_back(want);
+	if (devs) {
+		for (int i = 0; i < count; i++)
+			if (devs[i] != want) candidates.push_back(devs[i]);
+		SDL_free(devs);
+	}
+	std::string errors;
+	for (SDL_AudioDeviceID dev : candidates) {
+		SDL_AudioSpec specs[2] = {
+			{SDL_AUDIO_F32, 2, sys->rate},
+			{SDL_AUDIO_F32, 2, sys->rate}};
+		int nspecs = 1;
+		SDL_AudioSpec native{};
+		int native_frames = 0;
+		if (dev != SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK &&
+				SDL_GetAudioDeviceFormat(dev, &native,
+					&native_frames) && native.freq > 0) {
+			specs[1] = native;
+			nspecs = 2;
+		}
+		for (int k = 0; k < nspecs; k++) {
+			SDL_ClearError();
+			SDL_AudioStream* st = SDL_OpenAudioDeviceStream(
+				dev, &specs[k], sdl_out_cb, sys);
+			if (st) {
+				sys->out_stream = st;
+				sys->out_device =
+					SDL_GetAudioStreamDevice(st);
+				SDL_ResumeAudioStreamDevice(st);
+				g_hs_last_output_error.clear();
+				return true;
+			}
+			if (!errors.empty()) errors += " | ";
+			errors += "device " + std::to_string((unsigned int)dev)
+				+ " format " + std::to_string(specs[k].freq)
+				+ "Hz/" + std::to_string(specs[k].channels)
+				+ "ch: " + SDL_GetError();
+		}
+	}
+	g_hs_last_output_error = "SDL_OpenAudioDeviceStream: " + errors
+		+ " (playback devices listed: " + std::to_string(count) + ")";
+	return false;
 }
 static void sdl_close_output(HS_SYSTEM* sys) {
 	if (sys->out_stream) {

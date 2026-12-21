@@ -68,14 +68,21 @@ static bool g_tga_hrtf_rms = false;
 static void tga_set_hrtf_rms(bool rms) { g_tga_hrtf_rms = rms; }
 static bool tga_get_hrtf_rms() { return g_tga_hrtf_rms; }
 
+static std::string g_tga_phonon_error;
 static bool tga_phonon_init(int rate, int frame) {
 	if (g_tga_ipl) return true;
-	if (rate <= 0 || frame <= 0) return false;
+	if (rate <= 0 || frame <= 0) {
+		g_tga_phonon_error = "bad rate/frame";
+		return false;
+	}
 
 	IPLContextSettings cs{};
 	cs.version = STEAMAUDIO_VERSION;
-	if (iplContextCreate(&cs, &g_tga_ipl) != IPL_STATUS_SUCCESS) {
+	IPLStatus ipl_r = iplContextCreate(&cs, &g_tga_ipl);
+	if (ipl_r != IPL_STATUS_SUCCESS) {
 		g_tga_ipl = nullptr;
+		g_tga_phonon_error = "iplContextCreate status="
+			+ std::to_string((int)ipl_r);
 		return false;
 	}
 
@@ -87,7 +94,10 @@ static bool tga_phonon_init(int rate, int frame) {
 	hs.volume = 1.0f;
 	hs.normType = g_tga_hrtf_rms ? IPL_HRTFNORMTYPE_RMS : IPL_HRTFNORMTYPE_NONE;
 	IPLHRTF h = nullptr;
-	if (iplHRTFCreate(g_tga_ipl, &g_tga_ipl_settings, &hs, &h) != IPL_STATUS_SUCCESS) {
+	ipl_r = iplHRTFCreate(g_tga_ipl, &g_tga_ipl_settings, &hs, &h);
+	if (ipl_r != IPL_STATUS_SUCCESS) {
+		g_tga_phonon_error = "iplHRTFCreate status="
+			+ std::to_string((int)ipl_r);
 		iplContextRelease(&g_tga_ipl);
 		g_tga_ipl = nullptr;
 		g_tga_hrtf.store(nullptr);

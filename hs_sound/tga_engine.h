@@ -810,17 +810,38 @@ static void tga_autopump() {
 /* One init path for both the real device and the offline renderer, so the two
 cannot drift apart. A test that ran through a different init than the game
 would be measuring a different engine. */
+/* Init failure reason, written where the game can read it
+   without calling a plugin symbol the previous DLL lacks:
+   hs_init_error.txt in the working folder, stage plus the
+   underlying SDL/Steam Audio error. Cleared on success. */
+static std::string g_tga_last_init_error;
+static bool tga_init_fail(const std::string& reason) {
+	g_tga_last_init_error = reason;
+	if (std::FILE* f = std::fopen("hs_init_error.txt", "w")) {
+		std::fwrite(reason.c_str(), 1, reason.size(), f);
+		std::fclose(f);
+	}
+	return false;
+}
+static std::string tga_last_init_error() {
+	return g_tga_last_init_error;
+}
+
 static bool tga_engine_init_ex(HS_OUTPUTTYPE cikis, const char* wav) {
 	if (g_tga_system) return true;
-	if (HS_System_Create(&g_tga_system, HS_VERSION) != HS_OK) {
+	HS_RESULT hs_r = HS_System_Create(&g_tga_system, HS_VERSION);
+	if (hs_r != HS_OK) {
 		g_tga_system = nullptr;
-		return false;
+		return tga_init_fail("stage=system_create result="
+			+ std::to_string(hs_r));
 	}
 	g_tga_nrt = (cikis == HS_OUTPUTTYPE_WAVWRITER_NRT || cikis == HS_OUTPUTTYPE_NOSOUND_NRT);
-	if (HS_System_SetOutput(g_tga_system, cikis) != HS_OK) {
+	hs_r = HS_System_SetOutput(g_tga_system, cikis);
+	if (hs_r != HS_OK) {
 		HS_System_Release(g_tga_system);
 		g_tga_system = nullptr;
-		return false;
+		return tga_init_fail("stage=set_output result="
+			+ std::to_string(hs_r));
 	}
 	/* The 512 here is MAXCHANNELS, not the block size. The block size is read
 	back below with GetDSPBufferSize, and it is read rather than assumed
@@ -828,10 +849,11 @@ static bool tga_engine_init_ex(HS_OUTPUTTYPE cikis, const char* wav) {
 	guessing it would mean every effect in the engine is built for the wrong
 	frame length. */
 	if (g_tga_software_channels > 0 &&
-		HS_System_SetSoftwareChannels(g_tga_system, g_tga_software_channels) != HS_OK) {
+		(hs_r = HS_System_SetSoftwareChannels(g_tga_system, g_tga_software_channels)) != HS_OK) {
 		HS_System_Release(g_tga_system);
 		g_tga_system = nullptr;
-		return false;
+		return tga_init_fail("stage=set_software_channels result="
+			+ std::to_string(hs_r));
 	}
 	/* AKISLAR NRT'DE UPDATE'TEN BESLENIYOR, cihazda kendi ipliginden.
 	
@@ -891,10 +913,13 @@ static bool tga_engine_init_ex(HS_OUTPUTTYPE cikis, const char* wav) {
 		(wav && g_tga_nrt_senkron_akis.load(std::memory_order_relaxed))
 		? (HS_INIT_NORMAL | HS_INIT_STREAM_FROM_UPDATE)
 		: HS_INIT_NORMAL;
-	if (HS_System_Init(g_tga_system, g_tga_max_channels, bayraklar, (void*)wav) != HS_OK) {
+	hs_r = HS_System_Init(g_tga_system, g_tga_max_channels, bayraklar, (void*)wav);
+	if (hs_r != HS_OK) {
 		HS_System_Release(g_tga_system);
 		g_tga_system = nullptr;
-		return false;
+		return tga_init_fail("stage=system_init result="
+			+ std::to_string(hs_r) + " "
+			+ hscore::g_hs_last_output_error);
 	}
 	HS_System_GetSoftwareFormat(g_tga_system, &g_tga_rate, nullptr, nullptr);
 	unsigned int blocksize = 0;
@@ -910,9 +935,13 @@ static bool tga_engine_init_ex(HS_OUTPUTTYPE cikis, const char* wav) {
 		HS_System_Close(g_tga_system);
 		HS_System_Release(g_tga_system);
 		g_tga_system = nullptr;
+		std::string reason = "stage=steam_audio rate="
+			+ std::to_string(g_tga_rate) + " frame="
+			+ std::to_string(g_tga_block) + " "
+			+ g_tga_phonon_error;
 		g_tga_rate = 0;
 		g_tga_block = 0;
-		return false;
+		return tga_init_fail(reason);
 	}
 	/* Saklanmis master EQ kazanclari YENI motora yaziliyor. Olculdu: olmadan,
 	motor kapanip yeniden kurulduktan sonra EQ bir daha YAZILANA KADAR sese
@@ -921,6 +950,8 @@ static bool tga_engine_init_ex(HS_OUTPUTTYPE cikis, const char* wav) {
 	tga_master_eq_yenile();
 	/* No failure path: an engine without a simulator plays everything dry. */
 	tga_sim_start();
+	g_tga_last_init_error.clear();
+	std::remove("hs_init_error.txt");
 	return true;
 }
 
