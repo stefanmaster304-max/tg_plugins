@@ -1,0 +1,108 @@
+#pragma namespace sound upcoming
+#pragma plugin hs_sound
+#pragma console
+#include "_harness.nvgt"
+
+/* OYUN API'SI "BASARILI" DONUYORSA BIR SEY DE YAPMALI.
+ *
+ * 15_oyun_api donusleri sorar: set_fx bir indeks mi, seek true mu, set_mixer
+ * true mu. Bu test ETKIYI sorar, ve ikisi ayni sey DEGIL -- "true donup
+ * hicbir sey yapmamak" bu motorun en zor bulunan kusur sinifi. Ornegi kendi
+ * tarihinde yazili: king_hrtf_direction_ease'in bir golge degiskeni vardi,
+ * cagiran yazdigi degeri geri okuyordu ve ses hic degismiyordu
+ * (tga_oyun_api.h). Ayni tuzak bu teshiste bir kez daha isledi: 35'in ilk
+ * hali DENGEYI olcup SEVIYEYI kacirdi ve 5 dB kisilmis bir sesi gecirdi.
+ *
+ * 15'in on bir kirmizisi bu yuzeylerin SAPLAMA oldugu gunden kalmaydi ve
+ * defter 2026-10-14'te bosaldi. Kirmizilari "artik gercek oldu" diye
+ * kapatmak, donuslere bakarak yapilsa bir inanctan digerine gecmek olurdu;
+ * burada her biri olculuyor ve olculmus haliyle pinleniyor.
+ *
+ * Dort iddia, ucu render'dan okunuyor (etki_kontrol.py):
+ *   set_mixer   mikserin seviyesi sese GECIYOR     (-40 dB yazilinca duser)
+ *   set_fx      cikisi DEGISTIRIYOR                (ayni seviyede fark var)
+ *   push_memory verisi CALIYOR                     (sessiz degil)
+ *   seek        kanalsiz istek TUTULUYOR           (play'den sonra konum orada)
+ */
+
+const string SES = "audio/tone440_st_48k_10s.wav";
+
+void main()
+{
+section("kanalsiz seek tutuluyor ve play uyguluyor");
+tga_engine_init_offline("out/36_etki.wav");
+tga_set_listener(0,0,0,0);
+
+/* Script icinden okunabilen tek etki bu, o yuzden burada. */
+sound@ s = sound();
+s.load(SES);
+check(s.seek(2000.0), "kanalsiz seek true donuyor");
+check(s.position == 0.0, "kanalsiz seek position'i degistirmiyor");
+s.play();
+check(abs(s.position - 2000.0) < 50.0,
+  "TUTULAN SEEK PLAY'DE UYGULANDI: position " + s.position + " ms");
+s.close();
+
+/* sound_pool seek'i play()'DEN ONCE cagiriyor (sound_pool.nvgt:185 ve 580),
+yani tutma mekanizmasi kirilirsa oyunun start_offset'i sessizce olur. Bugun
+oyun her cagriyi offset 0 ile yapiyor, yani belirti GORUNMEZ olurdu. */
+sound@ s2 = sound();
+s2.stream(SES);
+s2.seek(3000.0);
+s2.play_looped();
+check(abs(s2.position - 3000.0) < 50.0,
+  "AKITILAN seste de tutuldu: position " + s2.position + " ms");
+s2.close();
+
+section("render: mikser, fx, push_memory");
+/* Pencere 1: mikser -40 dB. Ses ona BAGLIYSA cikis dusmek zorunda. */
+mixer@ m = mixer();
+m.volume = -40.0;
+sound@ a = sound();
+a.load(SES);
+a.volume = 0.0;
+check(a.set_mixer(m), "set_mixer true donuyor");
+a.play_looped();
+tga_render(300);
+a.close();
+
+/* Pencere 2: ayni ses, AYNI seviye, mikser YOK. Referans. */
+sound@ b = sound();
+b.load(SES);
+b.volume = 0.0;
+b.play_looped();
+tga_render(300);
+b.close();
+
+/* Pencere 3: ayni seviye + fx. !!! SEVIYE REFERANSLA AYNI OLMALI !!! Ilk
+olcumumde burada -12 dB vardi ve olculen farkin neredeyse tamami o volume
+farkindan geliyordu, yani fx'in kendi etkisi hic ayirt edilmemisti. */
+sound@ c = sound();
+c.load(SES);
+c.volume = 0.0;
+check(c.set_fx("$amp:fader:2") >= 0, "set_fx indeks donuyor");
+c.play_looped();
+tga_render(300);
+c.close();
+
+/* Pencere 4: push_memory. Dosya belleğe okunup motora veriliyor; caliyorsa
+veri gercekten girdi. */
+string veri;
+file f;
+if (f.open(SES, "rb"))
+{
+veri = f.read();
+f.close();
+}
+check(veri.length() > 1000, "ses dosyasi belleğe okundu (" + veri.length() + " bayt)");
+sound@ d = sound();
+check(d.push_memory(veri), "push_memory true donuyor");
+check(d.play_looped(), "push edilen veri caliyor");
+check(d.active, "push edilen ses aktif");
+tga_render(300);
+d.close();
+
+tga_engine_shutdown();
+println("   render bitti, seviye olcumu etki_kontrol.py de");
+ozet();
+}

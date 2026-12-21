@@ -1,0 +1,249 @@
+#pragma namespace sound upcoming
+#pragma plugin hs_sound
+#pragma console
+#include "_harness.nvgt"
+
+/* REAL-TIME GUARANTEES OF THE REFLECTIONS, checked offline.
+ *
+ * Measured live on the target machine (an N100, four cores) through the F5
+ * tuning menu's cycle with 16 reflecting sounds: a convolution setting
+ * blocked the game thread 72..360 ms inside the setter (fade, the join on a
+ * reflection run in progress, freeing the old objects) and another
+ * 57..298 ms in the next tga_update (sixteen full-length sources and effects
+ * created on the game thread), and the world DSP cost 6.3 / 13.1 / 21.8 /
+ * 32.5 ms per 10.7 ms block at 0.5 / 1 / 1.5 / 2 s - the mixer fell to 72 /
+ * 44 / 30 blocks a second and the output crackled.
+ *
+ * So, in a real-time engine (and here, offline, with
+ * tga_reflection_realtime_paths forcing the same code):
+ *   - a setter only records the change, and the rebuild runs as a state
+ *     machine across frames with the heavy work on a worker thread, so
+ *     neither the setter nor any tga_update blocks for a run or a build;
+ *   - the world DSP keeps to a budget, a share of the block: the number of
+ *     reflecting sounds is capped by their measured cost, nearest first.
+ * The plain offline engine keeps the synchronous paths every other test
+ * relies on (its mixer runs on the game thread and has no deadline). */
+
+const string TON = "audio/tone440_mono_48k.wav";
+
+void main()
+{
+try
+{
+run();
+}
+catch
+{
+println("ERROR " + get_exception_info());
+}
+ozet();
+}
+
+void oda_kur()
+{
+sound_scene_add_acoustic("brick", 0.03, 0.04, 0.07, 0.05, 0.015, 0.015, 0.015);
+sound_scene_add_box(1, -0.5, 10.5, -0.5, 10.5, -0.5, 0, "brick");
+sound_scene_add_box(2, -0.5, 10.5, -0.5, 10.5, 4, 4.5, "brick");
+sound_scene_add_box(3, -0.5, 0, -0.5, 10.5, 0, 4, "brick");
+sound_scene_add_box(4, 10, 10.5, -0.5, 10.5, 0, 4, "brick");
+sound_scene_add_box(5, 0, 10, -0.5, 0, 0, 4, "brick");
+sound_scene_add_box(6, 0, 10, 10, 10.5, 0, 4, "brick");
+}
+
+/* Sixteen loops 1.5..4 m around the listener at (5, 5, 1.5). */
+sound@[] onalti()
+{
+sound@[] d;
+for (int i = 0; i < 16; i++)
+{
+sound@ s = sound();
+s.load(TON);
+s.volume = -40.0;
+double a = 6.2831853 * i / 16.0;
+double r = 1.5 + 2.5 * (i % 4) / 3.0;
+s.set_position(5 + r * sin(a), 5 + r * cos(a), 1.5);
+s.play_looped();
+d.insert_last(s);
+}
+return d;
+}
+
+/* Frames of the game thread (tga_update plus a short wait) until the live
+simulator is the one asked for, at most `ms` of wall time. Returns whether it
+got there. */
+bool kurulum_bekle(int tip, float sure, int ms)
+{
+timer t;
+while (t.elapsed < ms)
+{
+tga_update();
+wait(2);
+if (!tga_reflection_rebuilding() && tga_sim_exists() && tga_reflection_built_type() == tip
+	&& abs(tga_reflection_built_duration() - sure) < 0.001) return true;
+}
+return false;
+}
+
+int hazir_sayisi(sound@[]@ d)
+{
+int n = 0;
+for (uint i = 0; i < d.length(); i++) if (d[i].reflection_ready) n++;
+return n;
+}
+
+/* Up to `ms` of game frames until at least `n` sounds are fresh. */
+int hazir_bekle(sound@[]@ d, int n, int ms)
+{
+timer t;
+while (hazir_sayisi(d) < n && t.elapsed < ms)
+{
+tga_update();
+wait(2);
+}
+return hazir_sayisi(d);
+}
+
+void run()
+{
+section("a setter never blocks the game thread");
+check(tga_engine_init_offline("out/41_gercek_zaman.wav"), "NRT init");
+tga_reflection_realtime_paths(true);
+tga_set_listener(5, 5, 1.5, 0);
+sound_scene_reset();
+oda_kur();
+sound_reflection_type = 2;
+sound_reflection_duration = 1.0;
+sound_reflection_sources = 16;
+sound_reflections = true;
+check(kurulum_bekle(2, 1.0, 10000), "reflections on: the hybrid simulator is built off the game thread");
+sound@[] d = onalti();
+int ilk = hazir_bekle(d, 16, 10000);
+check(ilk == 16, "all sixteen sounds become fresh (" + ilk + ")");
+/* The menu's cycle. Each step: the setters return at once, no frame of the
+game thread spends more than a few ms on the reflections, and the asked-for
+simulator goes live with the sounds fresh on it again. */
+int[] tipler = {0, 0, 0, 0, 2};
+float[] sureler = {0.5, 1.0, 1.5, 2.0, 1.0};
+for (uint k = 0; k < tipler.length(); k++)
+{
+string ad = (tipler[k] == 0 ? "convolution " : "hybrid ") + sureler[k] + " s";
+tga_reflection_update_us_reset();
+uint64 t0 = microticks();
+sound_reflection_type = tipler[k];
+sound_reflection_duration = sureler[k];
+uint64 ayar = microticks() - t0;
+check(ayar < 3000, ad + ": the setters return within 3 ms (" + ayar + " us)");
+check(kurulum_bekle(tipler[k], sureler[k], 15000), ad + ": the new simulator goes live");
+int n = tga_reflection_budget_sources();
+int beklenen = (n >= 1 && n < 16) ? n : 16;
+int hazir = hazir_bekle(d, beklenen, 10000);
+check(hazir >= beklenen, ad + ": " + beklenen + " sounds fresh again (" + hazir + ", budget " + n + ")");
+double us = tga_reflection_update_us_max();
+check(us < 5000, ad + ": no game frame spent 5 ms or more on the reflections (" + us + " us)");
+}
+for (uint i = 0; i < d.length(); i++) d[i].close();
+sound_reflections = false;
+sound_scene_reset();
+tga_engine_shutdown();
+
+section("the mixer budget holds convolution to its share of the block");
+check(tga_engine_init_offline("out/41_butce.wav"), "NRT init");
+tga_reflection_realtime_paths(true);
+tga_set_listener(5, 5, 1.5, 0);
+sound_scene_reset();
+oda_kur();
+sound_reflection_type = 0;
+sound_reflection_duration = 2.0;
+sound_reflection_sources = 16;
+float b0 = sound_reflection_budget;
+check_near(b0, 0.75, 0.0001, "the budget defaults to 0.75 of a block");
+sound_reflection_budget = 0.3;
+sound_reflections = true;
+check(kurulum_bekle(0, 2.0, 10000), "convolution 2 s built");
+sound@[] e = onalti();
+/* Settle: the budget learns the measured cost per sound. */
+for (int i = 0; i < 60; i++) { tga_render(50); wait(2); }
+tga_reflection_cost_reset();
+for (int i = 0; i < 40; i++) { tga_render(50); wait(2); }
+double kare = tga_reflection_frame_us();
+double butce = tga_reflection_budget_us();
+/* An update applies the cap the last frames measured to the selection. */
+tga_update();
+int n = tga_reflection_budget_sources();
+check(n >= 1 && n < 16, "16 sounds at 2 s do not fit 0.3 of a block: the budget caps them (" + n + ")");
+check(sound_reflection_source_count() <= n, "no more reflecting sounds than the budget (" + sound_reflection_source_count() + ")");
+check(kare > 0 && kare <= butce * 1.25, "the world DSP stays within its budget (" + kare + " us a frame, budget " + butce + " us)");
+/* The nearest win: the four sounds at 1.5 m hold their slots. */
+int yakin = 0;
+for (uint i = 0; i < e.length(); i += 4) if (e[i].reflecting) yakin++;
+check(yakin >= (n < 4 ? n : 4), "the nearest sounds keep their reflections (" + yakin + ")");
+sound_reflection_budget = 5.0;
+check_near(sound_reflection_budget, 0.95, 0.0001, "the budget clamps to 0.95");
+sound_reflection_budget = 0.0;
+check_near(sound_reflection_budget, 0.05, 0.0001, "and to 0.05");
+sound_reflection_budget = b0;
+for (uint i = 0; i < e.length(); i++) e[i].close();
+sound_reflections = false;
+sound_scene_reset();
+tga_engine_shutdown();
+
+/* THE DEFAULTS ARE CAPPED ONLY BY THEIR MEASURED COST. Live (the N100, in
+real time) the default hybrid measured 4.4..5.8 ms a frame for 16 sounds and
+the budget held all 16 with room (17..22). Offline the render loop and the
+reflection runs share the four cores and the same frame MEASURED 5.4..10.7
+ms, so here the cap may fall below 16 - but only as far as the median cost
+says, never on a single slow frame. */
+section("the hybrid defaults are capped only by their measured cost");
+check(tga_engine_init_offline("out/41_varsayilan.wav"), "NRT init");
+tga_reflection_realtime_paths(true);
+tga_set_listener(5, 5, 1.5, 0);
+sound_scene_reset();
+oda_kur();
+sound_reflection_type = 2;
+sound_reflection_duration = 1.0;
+sound_reflection_sources = 16;
+sound_reflections = true;
+check(kurulum_bekle(2, 1.0, 10000), "hybrid 1 s built");
+sound@[] f = onalti();
+for (int i = 0; i < 60; i++) { tga_render(50); wait(2); }
+/* The cap falls at once and climbs a quarter per 250 ms, so it is read once
+it has had the time to catch up with the measurement (at most 3 s). */
+double per = 0, bu = 0;
+int nb = 0, sigar = 0;
+timer yak;
+while (true)
+{
+tga_render(50);
+tga_update();
+per = tga_reflection_entry_us();
+bu = tga_reflection_budget_us();
+nb = tga_reflection_budget_sources();
+sigar = per > 0 ? int(bu / per) : 0;
+if (sigar > 16) sigar = 16;
+if ((per > 0 && nb >= sigar - 1) || yak.elapsed > 3000) break;
+}
+string olcum = " (budget " + nb + ", " + per + " us a sound, " + sigar + " fit " + bu + " us)";
+check(per > 0, "the world DSP measured its cost per sound" + olcum);
+check(nb >= sigar - 1, "the cap is no lower than the measured cost allows" + olcum);
+int ns = sound_reflection_source_count();
+check(ns >= (nb < 16 ? nb : 16) - 1, "as many reflect as the cap allows (" + ns + ")" + olcum);
+for (uint i = 0; i < f.length(); i++) f[i].close();
+sound_reflections = false;
+sound_scene_reset();
+tga_engine_shutdown();
+
+section("the plain offline engine stays synchronous and unbudgeted");
+check(tga_engine_init_offline("out/41_esz.wav"), "NRT init");
+tga_set_listener(5, 5, 1.5, 0);
+sound_scene_reset();
+oda_kur();
+sound_reflections = true;
+check(tga_sim_exists(), "built in the setter");
+sound_reflection_type = 0;
+check(tga_sim_exists() && tga_reflection_built_type() == 0 && !tga_reflection_rebuilding(), "rebuilt in the setter");
+check(tga_reflection_budget_sources() < 0, "no budget (" + tga_reflection_budget_sources() + ")");
+sound_reflection_type = 2;
+sound_reflections = false;
+sound_scene_reset();
+tga_engine_shutdown();
+}

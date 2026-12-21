@@ -1,0 +1,90 @@
+#pragma namespace sound upcoming
+#pragma plugin hs_sound
+#pragma console
+
+/* FAZ 2 KULAK TESTI -- HRTF, gercek ses kartindan.
+Olcum "yon var" diyor: sagdaki kaynak +4.95 dB, soldaki -4.62 dB, onde 0.17
+dB. Ama bir sayinin dogru olmasi yonun DUYULDUGU anlamina gelmiyor; karar
+kulakta.
+
+Henuz mesafe zayiflatmasi YOK -- bu Gorev 8'in isi. Yani kaynak yaklasip
+uzaklasirken seviye degismemeli; degisen tek sey YON olmali. */
+
+void duyur(string s)
+{
+println(s);
+}
+
+void sabit(string ad, double x, double y, double z, int ms)
+{
+sound@ s=sound();
+s.load("audio/tone440_st_48k_10s.wav");
+s.volume=-6.0;
+s.set_position(x,y,z);
+duyur("  "+ad);
+s.play();
+wait(ms);
+s.stop();
+wait(120);
+s.close();
+}
+
+void main()
+{
+if(!tga_engine_init())
+{
+println("motor kurulamadi");
+return;
+}
+tga_set_listener(0,0,0,0);
+println("tg_audio: "+tga_sample_rate()+" Hz, blok "+tga_block_size()+", HRTF "+(tga_phonon_ready()?"hazir":"YOK"));
+println("");
+
+println("1) sabit yonler -- her biri 1.2 saniye");
+sabit("sag",   10,0,0,  1200);
+sabit("sol",  -10,0,0,  1200);
+sabit("on",     0,10,0, 1200);
+sabit("arka",   0,-10,0, 1200);
+sabit("yukari", 0,0,10,  1200);
+sabit("asagi",  0,0,-10, 1200);
+
+println("");
+println("2) bas etrafinda tam tur -- 8 saniye, saat yonunde");
+sound@ s=sound();
+s.load("audio/tone440_st_48k_10s.wav");
+s.volume=-6.0;
+s.set_position(10,0,0);
+s.play();
+double a=0;
+for(int i=0;i<500;i++)
+{
+a+=0.0126;
+s.set_position(10*sin(a), 10*cos(a), 0);
+wait(16);
+}
+s.stop();
+wait(150);
+s.close();
+
+println("");
+println("3) dikey tur -- 5 saniye, onden yukari, arkadan asagi");
+sound@ v=sound();
+v.load("audio/tone440_st_48k_10s.wav");
+v.volume=-6.0;
+v.set_position(0,10,0);
+v.play();
+double b=0;
+for(int i=0;i<310;i++)
+{
+b+=0.0203;
+v.set_position(0, 10*cos(b), 10*sin(b));
+wait(16);
+}
+v.stop();
+wait(150);
+v.close();
+
+println("");
+println("bitti");
+tga_engine_shutdown();
+}

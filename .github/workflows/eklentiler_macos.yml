@@ -1,4 +1,4 @@
-# tg_audio ve map_system -- macOS (universal: arm64 + x86_64)
+# HS Sound (hs_sound) ve map_system -- macOS (universal: arm64 + x86_64)
 #
 # map_system_linux.yml'den AYRILDIGI YER: orada eklenti hicbir kutuphaneye
 # BAGLANMIYOR, yalnizca basliklari kullaniyor, o yuzden AngelScript
@@ -76,7 +76,7 @@ jobs:
       - name: eklentileri NVGT agacina koy
         run: |
           cp -r tg_plugins/map_system nvgt/plugin/map_system
-          cp -r tg_plugins/tg_audio nvgt/plugin/tg_audio
+          cp -r tg_plugins/hs_sound nvgt/plugin/hs_sound
           ls -la nvgt/plugin/
 
       # map_system ONCE: hicbir kutuphaneye baglanmadigi icin zincirin
@@ -89,10 +89,10 @@ jobs:
           scons -Q target=macos release/lib/libmap_system.dylib || scons -Q target=macos release/lib/map_system.dylib
           ls -la release/lib/
 
-      - name: tg_audio derle
+      - name: hs_sound derle
         run: |
           cd nvgt
-          scons -Q target=macos release/lib/libtg_audio.dylib || scons -Q target=macos release/lib/tg_audio.dylib
+          scons -Q target=macos release/lib/libhs_sound.dylib || scons -Q target=macos release/lib/hs_sound.dylib
           ls -la release/lib/
 
       # Onekisiz kopya da konuyor: NVGT yukleyici once onekisiz adi deniyor
@@ -100,7 +100,7 @@ jobs:
       - name: adlandirma ve bagimliliklar
         run: |
           cd nvgt/release/lib
-          for ad in map_system tg_audio; do
+          for ad in map_system hs_sound; do
             if [ -f "lib$ad.dylib" ] && [ ! -f "$ad.dylib" ]; then cp "lib$ad.dylib" "$ad.dylib"; fi
             test -f "$ad.dylib" || { echo "$ad.dylib uretilmedi"; exit 1; }
             echo "--- $ad.dylib ---"
@@ -119,6 +119,6 @@ jobs:
           path: |
             nvgt/release/lib/map_system.dylib
             nvgt/release/lib/libmap_system.dylib
-            nvgt/release/lib/tg_audio.dylib
-            nvgt/release/lib/libtg_audio.dylib
+            nvgt/release/lib/hs_sound.dylib
+            nvgt/release/lib/libhs_sound.dylib
           if-no-files-found: error

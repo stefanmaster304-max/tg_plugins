@@ -1,0 +1,70 @@
+#pragma namespace sound upcoming
+#pragma plugin hs_sound
+#pragma console
+
+/* tg_audio tarafi, YUVARLAMA ACIK: legacy mesafeyi floorf ile tam sayiya indiriyor, karsilastirilan sey tam o davranis. */
+
+void bekle(int ms)
+{
+int g = 0;
+while (g < ms) { tga_update(); wait(20); g += 20; }
+}
+
+void main()
+{
+king_distance_quantize = true;
+if (!tga_engine_init()) { println("motor kurulamadi"); return; }
+sound@ s = sound();
+if (!s.load("audio/tone440_st_48k_10s.wav")) { println("yuklenemedi"); return; }
+s.volume = -6.0;
+s.set_position(0, 0, 0, 0, 400.0, 0, 0, 1, 1);
+if (!tga_capture_start("out/iki_tga.wav", 30)) { println("yakalama yok"); return; }
+s.play();
+bekle(700);
+s.set_position(0, 0, 0, 0, 1.0, 0, 0, 1, 1);
+bekle(400);
+s.set_position(0, 0, 0, 0, 400.0, 0, 0, 1, 1);
+bekle(700);
+s.set_position(0, 0, 0, 0, 1.5, 0, 0, 1, 1);
+bekle(400);
+s.set_position(0, 0, 0, 0, 400.0, 0, 0, 1, 1);
+bekle(700);
+s.set_position(0, 0, 0, 0, 2.0, 0, 0, 1, 1);
+bekle(400);
+s.set_position(0, 0, 0, 0, 400.0, 0, 0, 1, 1);
+bekle(700);
+s.set_position(0, 0, 0, 0, 5.0, 0, 0, 1, 1);
+bekle(400);
+s.set_position(0, 0, 0, 0, 400.0, 0, 0, 1, 1);
+bekle(700);
+s.set_position(0, 0, 0, 0, 10.0, 0, 0, 1, 1);
+bekle(400);
+s.set_position(0, 0, 0, 0, 400.0, 0, 0, 1, 1);
+bekle(700);
+s.set_position(0, 0, 0, 0, 10.5, 0, 0, 1, 1);
+bekle(400);
+s.set_position(0, 0, 0, 0, 400.0, 0, 0, 1, 1);
+bekle(700);
+s.set_position(0, 0, 0, 0, 20.0, 0, 0, 1, 1);
+bekle(400);
+s.set_position(0, 0, 0, 0, 400.0, 0, 0, 1, 1);
+bekle(700);
+s.set_position(0, 0, 0, 0, 20.5, 0, 0, 1, 1);
+bekle(400);
+s.set_position(0, 0, 0, 0, 400.0, 0, 0, 1, 1);
+bekle(700);
+s.set_position(0, 0, 0, 0, 50.0, 0, 0, 1, 1);
+bekle(400);
+s.set_position(0, 0, 0, 0, 400.0, 0, 0, 1, 1);
+bekle(700);
+s.set_position(0, 0, 0, 0, 50.5, 0, 0, 1, 1);
+bekle(400);
+s.set_position(0, 0, 0, 0, 400.0, 0, 0, 1, 1);
+bekle(700);
+tga_capture_stop();
+println("dusen kare " + tga_capture_dropped());
+s.close();
+tga_update();
+tga_engine_shutdown();
+println("tga bitti");
+}

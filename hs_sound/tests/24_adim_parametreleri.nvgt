@@ -1,0 +1,92 @@
+#pragma namespace sound upcoming
+#pragma plugin hs_sound
+#pragma console
+#include "_harness.nvgt"
+
+/* pan_step AND volume_step: PER-SOUND SCALARS, not globals.
+ *
+ * set_position's last two arguments have been a stub that logged a hit and
+ * dropped the values. The game sets them (tg.nvgt:77-79):
+ *
+ *     distpool.pan_step = 0.2;
+ *     distpool.volume_step = 0.05;
+ *
+ * In legacy both live inside the law rather than beside it:
+ *
+ *     volume = 1 - floor(d) / (125.0 / volume_step)
+ *     blend  = (|x*pan_step| + |y*pan_step| + |z*pan_step|) / 3
+ *
+ * so volume_step DIVIDES the range - 0.05 turns a 125 unit range into 2500 -
+ * and pan_step divides the distance at which the near-field blend reaches full
+ * spatialisation, 3 units at 1.0 becoming 15 at 0.2.
+ *
+ * Dropping them was latent rather than active, because the only pool that sets
+ * them is distpool and nothing in the game plays into it. Latent is the
+ * dangerous kind: the day someone does, a sound meant to carry 2500 units goes
+ * silent at 125 and the only symptom is a line in the stub log.
+ *
+ * MEASURED END TO END, not through a query. A query would prove the arithmetic
+ * and nothing about whether the DSP reads the per-sound value - and the values
+ * have to be per-sound, because two pools with different settings play at the
+ * same time. So each case renders and the level is read back off the file. */
+
+const string SES = "audio/tone440_st_48k_10s.wav";
+
+void render(string ad, double sx, double pan_step, double volume_step)
+{
+check(tga_engine_init_offline("out/24_" + ad + ".wav"), "NRT init " + ad);
+tga_set_listener(0,0,0,0);
+sound s;
+s.load(SES);
+s.volume = 0.0;
+s.set_position(0, 0, 0, sx, 0, 0, 0, pan_step, volume_step);
+s.play();
+tga_render(500);
+tga_engine_shutdown();
+}
+
+void main()
+{
+section("volume_step menzili BOLUYOR");
+/* At 125 units with volume_step 1 the legacy law gives volume = 1 - 125/125 =
+0, which is silence. With 0.05 the range is 2500, so the same position is
+1 - 125/2500 = 0.95, worth -5 dB. One position, two outcomes 95 dB apart: a
+difference no tolerance can blur. */
+render("vs_bir", 125, 1.0, 1.0);
+render("vs_kucuk", 125, 1.0, 0.05);
+/* And the other direction: 3.0 shrinks the range to 41.67, so a source at 50
+units is past the end and silent where volume_step 1 would still carry it. */
+render("vs_buyuk", 50, 1.0, 3.0);
+render("vs_bir_50", 50, 1.0, 1.0);
+
+section("pan_step karisma mesafesini BOLUYOR");
+/* At exactly the blend distance of 3 units, pan_step 1 gives full
+spatialisation and 0.2 gives 0.2 - mostly unspatialised, so the two ears stay
+much closer together. The level difference between channels is what shows it. */
+render("ps_bir", 3, 1.0, 1.0);
+render("ps_kucuk", 3, 0.2, 1.0);
+
+section("ses basina, global degil");
+/* The game runs several pools at once with different settings, so a global
+would be wrong even if it measured right. Two sounds, same position, same
+render: only the parameter differs. */
+check(tga_engine_init_offline("out/24_ikisi.wav"), "NRT init ikisi");
+tga_set_listener(0,0,0,0);
+sound a;
+a.load(SES);
+a.volume = 0.0;
+a.set_position(0, 0, 0, 125, 0, 0, 0, 1.0, 0.05);
+sound b;
+b.load(SES);
+b.volume = 0.0;
+b.set_position(0, 0, 0, 125, 0, 0, 0, 1.0, 1.0);
+a.play();
+b.play();
+tga_render(500);
+tga_engine_shutdown();
+/* b is silent at 125 with volume_step 1, so whatever this file contains came
+from a - which only works if the scalar is stored per sound. */
+println("   out/24_*.wav uretildi (python okuyor)");
+
+ozet();
+}

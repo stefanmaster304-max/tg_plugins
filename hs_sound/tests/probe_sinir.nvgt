@@ -1,0 +1,43 @@
+#pragma namespace sound upcoming
+#pragma plugin hs_sound
+#pragma console
+
+/* Tur sinirinin takasi: en kotu tek sicrama ile yikimin kac kareye
+yayildigi. 800 kaynak, dort sinir degeri, ayni sahne. */
+
+void olc(int sinir)
+{
+tga_set_drain_limit(sinir);
+sound@[] s(800);
+for (int i=0;i<800;i++)
+{
+@s[i]=sound();
+s[i].load("audio/tone440_st_48k_10s.wav");
+s[i].volume=-50.0;
+double a=6.2831853*i/800;
+s[i].set_position(20*sin(a),20*cos(a),0);
+s[i].play();
+}
+tga_update(); wait(400);
+tga_drain_stats_reset();
+uint64 t0=ticks();
+for (int i=0;i<800;i++) s[i].close();
+uint64 kapat=ticks()-t0;
+uint64 t1=ticks(); int kare=0;
+while ((tga_live_now()>0 || tga_pending_size()>0) && kare<12000) { tga_update(); wait(5); kare++; }
+uint64 bosalt=ticks()-t1;
+println("  sinir "+sinir+":  close "+kapat+" ms   bosalma "+bosalt+" ms / "+kare
+  +" kare   en kotu cagri "+tga_drain_us_max()+" us   tek birakma en kotu "+tga_snd_rel_us_max()+" us");
+}
+
+void main()
+{
+tga_set_max_channels(4093);
+tga_set_software_channels(512);
+if(!tga_engine_init()) { println("motor kurulamadi"); return; }
+tga_set_listener(0,0,0,0);
+println("800 kaynak, tur sinirı takasi:");
+olc(8); olc(8); olc(32); olc(32);
+tga_engine_shutdown();
+println("bitti");
+}

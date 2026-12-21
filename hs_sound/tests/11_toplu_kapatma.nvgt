@@ -1,0 +1,68 @@
+#pragma namespace sound upcoming
+#pragma plugin hs_sound
+#pragma console
+#include "_harness.nvgt"
+
+/* MASS CLOSE MUST NOT STEP -- the one artefact left after three eliminations.
+
+The user hears a single pop at the moment a crowd of sources is torn down. On
+the device, three explanations were measured and all three are dead: the drain
+no longer blocks (940 us against a 10700 us mixer budget in the run where the
+pop was still heard), virtualisation was eliminated outright (SANAL 0, pop
+still heard), and the pass-through fallback never fires (all six legs zero,
+FMOD never asked for a block larger than the HRTF frame).
+
+What is left is the teardown itself. stop() fades over 10 ms using fade points
+anchored to the channel's DSP clock. Setting up 400 of them in one game-thread
+loop takes time, and a fade whose start clock has already passed by the time
+the mixer reaches that channel is not a fade at all - the channel just stops.
+One abrupt stop is a click; four hundred at once is a pop.
+
+That is a sample-level defect, so it is measurable in the render path rather
+than by ear, and the render path runs the same stop() code.
+
+The sources are deliberately identical and started together: they sum
+COHERENTLY, so their disappearance is a large level step rather than a
+diffuse one. A defect that hides behind incoherent summing is a defect that
+ships. The marker keeps playing across the close so the file never goes
+silent - a silent tail would make any step measurement meaningless. */
+
+const int ADET=400;
+
+void main()
+{
+check(tga_engine_init_offline("out/11_toplu.wav"), "NRT init");
+tga_set_listener(0,0,0,0);
+
+section("400 kaynak girip topluca kapaniyor");
+sound@ isaret=sound();
+check(isaret.load("audio/tone440_st_48k_10s.wav"), "isaret yuklendi");
+isaret.volume=-20.0;
+isaret.set_position(20,0,0);
+
+sound@[] s(ADET);
+for(int i=0;i<ADET;i++)
+{
+@s[i]=sound();
+s[i].load("audio/tone440_st_48k_10s.wav");
+s[i].volume=-46.0;
+double a=6.2831853*i/ADET;
+s[i].set_position(20*sin(a), 20*cos(a), 0);
+}
+
+isaret.play();
+for(int i=0;i<ADET;i++) s[i].play();
+/* 300 ms with the crowd up: this window is the reference the checker derives
+its legitimate slope from, so it has to be long enough to hold the peak. */
+tga_render(300);
+
+for(int i=0;i<ADET;i++) s[i].close();
+/* Past the 10 ms fade with room to spare, so a fade that DID apply is fully
+inside the rendered file and cannot be mistaken for a truncation. */
+tga_render(300);
+
+isaret.close();
+tga_engine_shutdown();
+println("   render bitti, out/11_toplu.wav");
+ozet();
+}

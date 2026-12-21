@@ -1,0 +1,141 @@
+#pragma namespace sound upcoming
+#pragma plugin hs_sound
+#pragma console
+
+/* DINLEYICI HAREKETI KULAK TESTI -- en onemli senaryo.
+
+Eski motorda citirti tam olarak DINLEYICI hareket ederken cikiyordu;
+kullanicinin ilk raporu buydu. Kaynagi hareket ettirmek baska bir yol.
+
+TASARIM DETAYI, ONEMLI: oyunda oyuncunun koordinatlari TAMSAYI ve yalnizca
+adim attiginda degisiyor -- olculmustu, saniyede ~1.8 adim. Yani dinleyici
+puruzsuz degil SICRAMALI hareket ediyor ve eski motordaki citirti tam o
+desende cikiyordu. Puruzsuz bir yurume o deseni hic uretmez, o yuzden burada
+ikisi de var ve art arda karsilastirilabiliyor.
+
+  A  SICRAMALI yurume -- tamsayi adimlar, saniyede 2 adim (oyunun deseni)
+  B  PURUZSUZ yurume  -- karsilastirma icin
+  C  SICRAMALI donme  -- adim basina sabit aci
+  D  ikisi birden, 20 sabit kaynagin arasinda */
+
+const int ADET=20;
+sound@[] sesler(ADET);
+
+void kur(double mesafe)
+{
+string k="../../../../tg/client/tools/zz_ses/";
+string[] dosyalar={
+k+"bear_voice1.ogg", k+"bear_voice2.ogg", k+"bear_voice5.ogg",
+k+"bear_voice6.ogg", k+"bear_voice7.ogg", k+"bear_voice8.ogg",
+k+"bear_voice9.ogg", k+"bear_voice10.ogg", k+"bear_voice11.ogg",
+k+"bear_voice12.ogg", k+"bear_voice14.ogg", k+"bear_voice15.ogg",
+k+"bear_voice16.ogg", k+"underwaterstep1.ogg", k+"underwaterstep2.ogg",
+k+"underwaterstep3.ogg", k+"ocean1.ogg", k+"ocean2.ogg",
+k+"underwater.ogg", k+"deepocean.ogg"};
+for(int i=0;i<ADET;i++)
+{
+@sesler[i]=sound();
+sesler[i].load(dosyalar[i]);
+sesler[i].volume=-16.0;
+double a=6.2831853*i/ADET;
+double yuk=0;
+if(i%3==1) yuk=0.3;
+else if(i%3==2) yuk=-0.3;
+sesler[i].set_position(mesafe*sin(a), mesafe*cos(a), mesafe*yuk);
+sesler[i].play();
+}
+}
+
+void canli_tut()
+{
+for(int i=0;i<ADET;i++) { if(!sesler[i].playing) sesler[i].play(); }
+}
+
+void tek_kaynak_kur()
+{
+@sesler[0]=sound();
+sesler[0].load("audio/tone440_st_48k_10s.wav");
+sesler[0].volume=-6.0;
+sesler[0].set_position(0,20,0);
+sesler[0].play();
+}
+
+void main()
+{
+if(!tga_engine_init())
+{
+println("motor kurulamadi");
+return;
+}
+tga_set_listener(0,0,0,0);
+println("");
+
+println("A) SICRAMALI yurume -- tamsayi adimlar, saniyede 2 adim, 10 saniye");
+println("   oyunun gercek deseni: konum yalnizca adim attiginda degisiyor");
+tek_kaynak_kur();
+int x=0;
+for(int adim=0;adim<20;adim++)
+{
+x=x+1;
+if(x>10) x=-10;
+tga_set_listener(x,0,0,0);
+wait(500);
+}
+sesler[0].close();
+
+println("");
+wait(600);
+println("B) PURUZSUZ yurume -- ayni yol, her kare, 10 saniye");
+tek_kaynak_kur();
+/* DUZELTILDI: once yol ((t*2)%1) ile sarmalaniyordu, yani dinleyici +10'dan
+bir anda -10'a isinlaniyordu ve kullanici bunu "ses ortada kapanip geri
+aciliyor" diye duydu. Testin hatasiydi, motorun degil. Simdi gidip geliyor:
+ucta yon degistiriyor, isinlanma yok. */
+for(int adim=0;adim<625;adim++)
+{
+double t=adim/625.0;
+double u=t*2.0;
+if(u>1.0) u=2.0-u;
+tga_set_listener(-10.0+20.0*u,0,0,0);
+wait(16);
+}
+sesler[0].close();
+
+println("");
+wait(600);
+println("C) SICRAMALI donme -- adim basina 15 derece, 9 saniye");
+println("   mesafe hic degismiyor, yalnizca yon");
+tek_kaynak_kur();
+double r=0;
+for(int adim=0;adim<36;adim++)
+{
+r+=0.2617994;
+tga_set_listener(0,0,0,r);
+wait(250);
+}
+sesler[0].close();
+
+println("");
+wait(600);
+println("D) 20 sabit kaynak, dinleyici aralarinda SICRAMALI yuruyup doniyor");
+println("   20 saniye -- yirmi kaynagin hem yonu hem mesafesi her adimda degisiyor");
+kur(40.0);
+int px=0; int py=0; double rot=0;
+for(int adim=0;adim<40;adim++)
+{
+px=px+2; if(px>30) px=-30;
+py=py+1; if(py>20) py=-20;
+rot+=0.3141593;
+tga_set_listener(px,py,0,rot);
+for(int kare=0;kare<31;kare++)
+{
+canli_tut();
+wait(16);
+}
+}
+for(int i=0;i<ADET;i++) sesler[i].close();
+
+println("");
+println("bitti");
+tga_engine_shutdown();
+}

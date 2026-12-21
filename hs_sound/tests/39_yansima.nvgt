@@ -1,0 +1,683 @@
+#pragma namespace sound upcoming
+#pragma plugin hs_sound
+#pragma console
+#include "_harness.nvgt"
+
+/* REFLECTIONS.
+ *
+ * A sound holding a reflection slot feeds (L+R)/2 of its input - taken before
+ * distance and occlusion - into a pool entry (tga_sim.h). The world DSP runs
+ * every entry's reflection effect with its source's simulation, sums the
+ * order-2 fields, decodes once with the listener's frame and adds the result
+ * to the world mix (tga_dsp.h, tga_refl_dunya). Entries outlive their sounds,
+ * so a one-shot that ends, or a stop(), still rings out.
+ *
+ * This script renders; yansima_kontrol.py reads the wavs back and asserts the
+ * levels, the side, the clicks and the hashes. What is asserted HERE is what
+ * the engine can say about itself: nothing is built while reflections are
+ * off, sources and pool entries are made on demand and released again, the
+ * settings are script-visible, a slot handed back to the same sound becomes
+ * fresh again, inputs reach the simulator through tga_update alone, the
+ * short circuit still engages once a tail has rung out, and a resize while
+ * sounds play neither crashes nor loses them.
+ *
+ * The room is closed, 10 x 10 x 4 m of brick (interior 0..10, 0..10, 0..4).
+ * Listener at (5, 3, 1.5) facing +y; the burst plays 3 m ahead at (5, 6, 1.5).
+ * Fixtures come from yansima_uret.py (out/yansima/): 0.5 s of silence, 100 ms
+ * of noise, silence. The lead silence is where the sound gets its slot and a
+ * simulation run covers it, so the burst is the first thing convolved. */
+
+const string FIX = "out/yansima/";
+const string TON = "audio/tone440_mono_48k.wav";
+
+void main()
+{
+try
+{
+run();
+}
+catch
+{
+println("ERROR " + get_exception_info());
+}
+ozet();
+}
+
+void tugla()
+{
+sound_scene_add_acoustic("brick", 0.03, 0.04, 0.07, 0.05, 0.015, 0.015, 0.015);
+}
+
+void oda_kur()
+{
+tugla();
+sound_scene_add_box(1, -0.5, 10.5, -0.5, 10.5, -0.5, 0, "brick");
+sound_scene_add_box(2, -0.5, 10.5, -0.5, 10.5, 4, 4.5, "brick");
+sound_scene_add_box(3, -0.5, 0, -0.5, 10.5, 0, 4, "brick");
+sound_scene_add_box(4, 10, 10.5, -0.5, 10.5, 0, 4, "brick");
+sound_scene_add_box(5, 0, 10, -0.5, 0, 0, 4, "brick");
+sound_scene_add_box(6, 0, 10, 10, 10.5, 0, 4, "brick");
+}
+
+/* One wall, 2 m to the listener's right (+x at rotation 0), nothing else. */
+void sag_duvar()
+{
+tugla();
+sound_scene_add_box(1, 7, 7.5, -20, 30, -10, 10, "brick");
+}
+
+/* Waits in WALL time (the render is offline and runs far faster than the
+reflection thread) for a run to cover this sound's current slot. */
+bool hazir_bekle(sound@ s, int ms)
+{
+timer t;
+while (!s.reflection_ready && t.elapsed < ms) wait(5);
+return s.reflection_ready;
+}
+
+/* kip: 0 plain, 1 attenuation cut to 0 just after the burst, 2 reflections
+switched off before the burst. sahne: 0 none, 1 room, 2 right wall.
+bus_ses / bus_duck: the world bus's volume and duck, percent, for the whole
+render - the reflections must follow them like the dry sound. */
+void patlama(string cikti, string dosya, int sahne, bool yansima, bool hrtf, int kip, double rot = 0,
+	float bus_ses = 100, float bus_duck = 100)
+{
+tga_engine_init_offline(cikti);
+tga_set_listener(5, 3, 1.5, rot);
+king_global_hrtf = hrtf;
+sound_set_bus_volume("world", bus_ses);
+sound_set_bus_duck("world", bus_duck, 0);
+sound_scene_reset();
+if (sahne == 1) oda_kur();
+else if (sahne == 2) sag_duvar();
+sound_reflections = yansima || kip == 2;
+tga_passthrough_reset();
+tga_read_stats_reset();
+sound@ s = sound();
+s.load(FIX + dosya);
+s.volume = -6.0;
+s.set_position(5, 6, 1.5);
+s.play();
+tga_render(20);
+bool hazir = hazir_bekle(s, 5000);
+if (sahne != 0 && (yansima || kip == 2)) check(hazir, cikti + ": slot covered by a run before the burst");
+if (kip == 2) sound_reflections = false;
+if (kip == 3)
+{
+/* A DUCK RAMP during the tail: 150 ms after the burst's onset the world
+bus ducks to 0 over 300 ms. yansima_kontrol.py wants the tail lower in the
+middle of the ramp and silent after it - stepped, it would be one or the
+other. */
+tga_render(630);
+sound_set_bus_duck("world", 0, 300);
+tga_render(1950);
+}
+else if (kip == 1)
+{
+/* The burst ends at 600 ms; 20 ms later the distance gain drops to 0. */
+tga_render(600);
+double eski = tga_get_max_distance();
+tga_set_max_distance(1.0);
+tga_render(2900);
+check(tga_skipped() > 0, cikti + ": short circuit engaged (" + tga_skipped() + " blocks)");
+/* A brick room rings for seconds (Sabine puts this one near 5 s), so the
+tail may need a while; then the reflection path must go idle on its own. */
+double rb = tga_reflection_blocks();
+int ms = 0;
+for (; ms < 20000; ms += 250)
+{
+tga_render(250);
+double r2 = tga_reflection_blocks();
+if (r2 == rb) break;
+rb = r2;
+}
+check(ms < 20000, cikti + ": the reflection path goes idle once the tail rang out (" + ms + " ms more)");
+tga_set_max_distance(eski);
+}
+else tga_render(2600);
+if (tga_passthrough_count() != 0) println("  UYARI gecirme blogu: " + tga_passthrough_count());
+s.close();
+sound_reflections = false;
+sound_scene_reset();
+sound_bus_reset();
+tga_engine_shutdown();
+king_global_hrtf = true;
+}
+
+/* A 440 Hz tone moving back and forth across the room for 3 s. toggle: flip
+the reflections every 200 ms. */
+void hareket(string cikti, bool yansima, bool toggle)
+{
+tga_engine_init_offline(cikti);
+tga_set_listener(5, 3, 1.5, 0);
+sound_scene_reset();
+oda_kur();
+sound_reflections = yansima || toggle;
+sound@ s = sound();
+s.load(TON);
+s.volume = -12.0;
+s.set_position(2, 6, 1.5);
+s.play_looped();
+tga_render(20);
+if (yansima || toggle) check(hazir_bekle(s, 5000), cikti + ": slot covered before the motion");
+for (int i = 0; i < 150; i++)
+{
+double f = (i % 75) / 75.0;
+double x = (i < 75) ? 2 + 6 * f : 8 - 6 * f;
+s.set_position(x, 6, 1.5);
+if (toggle && i % 10 == 0) sound_reflections = !sound_reflections;
+tga_render(20);
+/* Switched on: the render outruns the reflection thread, so wait in wall
+time for a run to cover the new assignment - otherwise only the switch-off
+would ever be exercised. */
+if (toggle && i % 10 == 0 && sound_reflections) hazir_bekle(s, 5000);
+}
+s.close();
+sound_reflections = false;
+sound_scene_reset();
+tga_engine_shutdown();
+}
+
+/* 40_stereo_kaynak's render with a room loaded and reflections switched on
+and off again before the sound. Nothing is playing then, so the first update
+releases the simulator: what this proves is the NO-SIMULATOR path (reflections
+off after having been on), not a live simulator with reflections off.
+yansima_kontrol.py compares the hash with the build before reflections
+existed. hrtf false is the flat path. */
+void kapali(string cikti, string dosya, bool hrtf = true)
+{
+tga_engine_init_offline(cikti);
+tga_set_listener(0, 0, 0, 0);
+king_global_hrtf = hrtf;
+sound_reflections = true;
+sound_reflections = false;
+sound_scene_reset();
+oda_kur();
+sound@ s = sound();
+s.load("out/stereo/" + dosya);
+s.volume = -6.0;
+tga_passthrough_reset();
+tga_read_stats_reset();
+s.set_position(0, 3, 0);
+s.play();
+tga_render(600);
+s.close();
+sound_scene_reset();
+tga_engine_shutdown();
+king_global_hrtf = true;
+}
+
+/* A ONE-SHOT THAT ENDS, or a looping tone stopped: the reflections must ring
+out after the channel is gone. kip 0: patlama_kisa plays to its end. kip 1:
+a tone loops for 300 ms and is stopped. */
+void biten(string cikti, int kip)
+{
+tga_engine_init_offline(cikti);
+tga_set_listener(5, 3, 1.5, 0);
+sound_scene_reset();
+oda_kur();
+sound_reflections = true;
+sound@ s = sound();
+s.load(kip == 0 ? FIX + "patlama_kisa.wav" : TON);
+s.volume = -6.0;
+s.set_position(5, 6, 1.5);
+if (kip == 0) s.play(); else s.play_looped();
+tga_render(20);
+check(hazir_bekle(s, 5000), cikti + ": slot covered by a run");
+if (kip == 0)
+{
+tga_render(800);
+check(!s.playing, cikti + ": the one-shot has ended");
+tga_render(1800);
+}
+else
+{
+tga_render(300);
+s.stop();
+tga_render(2200);
+}
+/* The room rings for seconds; the entry must come back on its own. */
+int ms = 0;
+while (tga_reflection_pool_active() != 0 && ms < 20000) { tga_render(250); ms += 250; }
+check(tga_reflection_pool_active() == 0, cikti + ": the entry rang out and came back (" + ms + " ms more)");
+s.close();
+sound_reflections = false;
+sound_scene_reset();
+tga_engine_shutdown();
+}
+
+sound@ ton_cal(double x, double y, double db, bool dongu = true)
+{
+sound@ s = sound();
+s.load(TON);
+s.volume = db;
+s.set_position(x, y, 1.5);
+if (dongu) s.play_looped(); else s.play();
+return s;
+}
+
+/* A REBUILD WHILE A STOPPED SOUND RINGS OUT. The stopped sound is still
+hooked to its entry (it is unhooked once its input ramp is done), so the
+teardown must unhook it too: otherwise it keeps the old index across the
+rebuild and, played again, feeds whichever sound's entry reuses that index
+instead of getting its own. */
+void yeniden_kurulum()
+{
+section("a rebuild during a ring-out");
+tga_engine_init_offline("out/39_yeniden.wav");
+tga_set_listener(5, 3, 1.5, 0);
+sound_scene_reset();
+oda_kur();
+sound_reflections = true;
+int r0 = sound_reflection_rays;
+sound@ a = ton_cal(5, 6, -30);
+tga_render(20);
+check(hazir_bekle(a, 5000), "a covered by a run");
+tga_render(200);
+a.stop();
+sound_reflection_rays = (r0 == 512) ? 1024 : 512;
+sound@ b = ton_cal(4, 5, -30);
+tga_render(20);
+a.play_looped();
+tga_render(20);
+check(a.reflecting && b.reflecting, "both hold a slot after the rebuild");
+check(tga_reflection_pool_active() == 2, "two sounds, two entries: no entry has two producers (" + tga_reflection_pool_active() + ")");
+check(hazir_bekle(a, 5000), "the replayed sound becomes fresh again");
+sound_reflection_rays = r0;
+a.close();
+b.close();
+sound_reflections = false;
+sound_scene_reset();
+tga_engine_shutdown();
+}
+
+/* A SETTER REBUILD WITH REFLECTIONS OFF. The simulator is alive only because
+a tail is still ringing; a setting that changes then tears it down and must
+NOT build a new one - nothing wants reflections - while the tail fades. */
+void kapali_kurulum()
+{
+section("a rebuild with reflections off builds nothing");
+tga_engine_init_offline("out/39_kapali_kurulum.wav");
+tga_set_listener(5, 3, 1.5, 0);
+sound_scene_reset();
+oda_kur();
+sound_reflections = true;
+int r0 = sound_reflection_rays;
+sound@ a = ton_cal(5, 6, -30);
+tga_render(20);
+check(hazir_bekle(a, 5000), "a covered by a run");
+tga_render(200);
+a.stop();
+sound_reflections = false;
+check(tga_sim_exists(), "the simulator lives on for the tail while reflections are off");
+sound_reflection_rays = (r0 == 512) ? 1024 : 512;
+check(!tga_sim_exists(), "the rebuild did not build a simulator again");
+check(tga_sim_source_objects() == 0 && tga_reflection_pool_size() == 0, "no source and no entry after it");
+tga_render(500);
+check(!tga_sim_exists(), "still none after the tail's time");
+sound_reflection_rays = r0;
+check(!tga_sim_exists(), "a second setter change with reflections off builds nothing either");
+a.close();
+sound_scene_reset();
+tga_engine_shutdown();
+}
+
+/* THE POOL IS SIZED FROM THE CAP: cap + cap / 2 entries, and beyond that the
+oldest ring-out is evicted instead of a new effect being allocated. Cap 4:
+four loops hold the slots, and short tones nearer to the listener keep taking
+a slot and letting it go, so ring-outs pile up. */
+void havuz_siniri()
+{
+section("the pool ceiling follows the cap");
+tga_engine_init_offline("out/39_siniri.wav");
+tga_set_listener(5, 3, 1.5, 0);
+sound_scene_reset();
+oda_kur();
+sound_reflections = true;
+int n0 = sound_reflection_sources;
+sound_reflection_sources = 4;
+sound@[] d;
+/* Each round stops all four and starts four new ones in the same frame:
+the four that let go are still ringing out while the newcomers want
+entries, which is eight - over the ceiling of six. */
+int en_cok = 0, en_cok_aktif = 0, hazir = 0;
+for (int t = 0; t < 6; t++)
+{
+for (uint i = 0; i < d.length(); i++) d[i].close();
+d.resize(0);
+for (int i = 0; i < 4; i++) d.insert_last(ton_cal(2 + i * 2, 5 + t * 0.3 + i * 0.4, -50));
+for (int k = 0; k < 8; k++)
+{
+tga_render(10);
+if (tga_reflection_pool_size() > en_cok) en_cok = tga_reflection_pool_size();
+if (tga_reflection_pool_active() > en_cok_aktif) en_cok_aktif = tga_reflection_pool_active();
+}
+bool hepsi = true;
+for (uint i = 0; i < d.length(); i++) if (!hazir_bekle(d[i], 2000)) hepsi = false;
+if (hepsi) hazir++;
+}
+check(hazir >= 5, "each round's sounds get an entry and a run (" + hazir + " of 6)");
+check(en_cok <= 6, "cap 4: at most 6 entries ever exist (" + en_cok + ")");
+check(en_cok_aktif <= 6, "cap 4: at most 6 entries active (" + en_cok_aktif + ")");
+for (uint i = 0; i < d.length(); i++) d[i].close();
+sound_reflection_sources = n0;
+sound_reflections = false;
+sound_scene_reset();
+tga_engine_shutdown();
+}
+
+/* CHURN AT THE DEFAULTS, measured: 16 loops, then the same 16 plus eight
+short tones a second. The mixer cost and the memory must stay near the
+16-loop numbers - the pool is capped, so the one-shots evict ring-outs rather
+than growing it. Waits in wall time so the reflection thread keeps up. */
+void calkalanma()
+{
+section("churn: 16 loops plus 8 one-shots a second (defaults)");
+tga_engine_init_offline("out/39_calkalanma.wav");
+tga_set_listener(5, 3, 1.5, 0);
+sound_scene_reset();
+oda_kur();
+double mb0 = tga_private_mb();
+sound_reflections = true;
+sound@[] d;
+for (int i = 0; i < 16; i++) d.insert_last(ton_cal(1 + (i % 4) * 2.5, 5 + (i / 4) * 1.2, -50));
+tga_render(20);
+for (int i = 0; i < 50; i++) { tga_render(20); wait(5); }
+tga_reflection_cost_reset();
+for (int i = 0; i < 100; i++) { tga_render(20); wait(5); }
+double us16 = tga_reflection_frame_us();
+double mb16 = tga_private_mb();
+int havuz16 = tga_reflection_pool_size();
+tga_reflection_cost_reset();
+sound@[] o;
+int en_cok = 0;
+for (int i = 0; i < 300; i++)
+{
+if (i % 6 == 0)
+{
+sound@ s = ton_cal(3 + (i % 5), 3.5 + (i % 3) * 0.3, -40, false);
+o.insert_last(s);
+}
+if (i % 6 == 5 && o.length() > 0) { o[0].close(); o.remove_at(0); }
+tga_render(20);
+wait(5);
+if (tga_reflection_pool_size() > en_cok) en_cok = tga_reflection_pool_size();
+}
+double usc = tga_reflection_frame_us();
+double mbc = tga_private_mb();
+println("     16 loops: " + us16 + " us per frame, +" + (mb16 - mb0) + " MB, " + havuz16 + " entries");
+println("     + 8 one-shots/s: " + usc + " us per frame, +" + (mbc - mb0) + " MB, at most " + en_cok + " entries");
+check(en_cok <= 24, "the pool never passes 24 entries at cap 16 (" + en_cok + ")");
+check(mbc - mb16 < 0.25 * (mb16 - mb0) + 20, "memory stays near the 16-loop figure");
+for (uint i = 0; i < o.length(); i++) o[i].close();
+for (uint i = 0; i < d.length(); i++) d[i].close();
+sound_reflections = false;
+sound_scene_reset();
+tga_engine_shutdown();
+}
+
+/* REFLECTIONS ARE DIEGETIC and follow the route. A positioned sound on the
+ui or music bus never holds an entry; moving a playing sound (or its mixer)
+on or off the diegetic buses gives or takes its slot. */
+void diegetik()
+{
+section("only diegetic buses reflect, and routes are followed");
+tga_engine_init_offline("out/39_diegetik.wav");
+tga_set_listener(5, 3, 1.5, 0);
+sound_scene_reset();
+oda_kur();
+sound_reflections = true;
+sound@ u = sound();
+u.load(TON);
+u.volume = -40;
+u.bus = "ui";
+u.set_position(5, 6, 1.5);
+u.play_looped();
+sound@ w = ton_cal(4, 6, -40);
+tga_render(20);
+check(!u.reflecting, "a positioned ui sound never reflects");
+check(w.reflecting, "a world sound reflects");
+w.bus = "music";
+tga_render(20);
+check(!w.reflecting, "moved to music after play: loses its slot");
+w.bus = "ambience";
+tga_render(20);
+check(w.reflecting, "moved to ambience: reflects again");
+mixer@ m = mixer();
+m.bus = "ui";
+sound@ x = sound();
+x.load(TON);
+x.volume = -40;
+x.set_mixer(m);
+x.set_position(6, 6, 1.5);
+x.play_looped();
+tga_render(20);
+check(!x.reflecting, "a sound in a ui mixer never reflects");
+m.bus = "world";
+tga_render(20);
+check(x.reflecting, "its mixer moved to world after play: it reflects");
+u.close();
+w.close();
+x.close();
+sound_reflections = false;
+sound_scene_reset();
+tga_engine_shutdown();
+}
+
+/* THE IDLE RELEASE: an unused source and pool entry go after
+sound_reflection_idle_release seconds of wall time (5 by default), shortened
+here so the test need not wait. */
+void bos_birakma()
+{
+section("idle release");
+float eski = sound_reflection_idle_release;
+check_near(eski, 5.0, 0.0001, "idle release defaults to 5 s");
+sound_reflection_idle_release = 0.0;
+check_near(sound_reflection_idle_release, 0.05, 0.0001, "clamped to 0.05 s");
+sound_reflection_idle_release = 0.2;
+tga_engine_init_offline("out/39_bos.wav");
+tga_set_listener(5, 3, 1.5, 0);
+sound_scene_reset();
+oda_kur();
+sound_reflections = true;
+sound@ a = ton_cal(5, 6, -30);
+tga_render(20);
+check(hazir_bekle(a, 5000), "a covered by a run");
+tga_render(100);
+a.close();
+int ms = 0;
+while (tga_reflection_pool_active() != 0 && ms < 20000) { tga_render(250); ms += 250; }
+check(tga_reflection_pool_active() == 0, "its entry rang out (" + ms + " ms)");
+check(tga_reflection_pool_size() == 1, "the entry is kept while recently used");
+wait(400);
+tga_render(20);
+check(tga_reflection_pool_size() == 0 && tga_sim_source_objects() == 0,
+"released after the idle time (" + tga_reflection_pool_size() + " entries, " + tga_sim_source_objects() + " sources)");
+sound_reflection_idle_release = eski;
+sound_reflections = false;
+sound_scene_reset();
+tga_engine_shutdown();
+}
+
+void run()
+{
+section("settings");
+check(!sound_reflections, "reflections default off");
+int r0 = sound_reflection_rays;
+int b0 = sound_reflection_bounces;
+float d0 = sound_reflection_duration;
+int n0 = sound_reflection_sources;
+println("     defaults: rays " + r0 + ", bounces " + b0 + ", duration " + d0 + " s, sources " + n0);
+check(r0 >= 64 && r0 <= 8192 && b0 >= 1 && b0 <= 64 && d0 >= 0.1 && d0 <= 2.0 && n0 >= 1 && n0 <= 64, "defaults in range");
+sound_reflection_rays = 100000;
+check(sound_reflection_rays == 8192, "rays clamped to 8192 (" + sound_reflection_rays + ")");
+sound_reflection_rays = 0;
+check(sound_reflection_rays == 64, "rays clamped to 64");
+sound_reflection_bounces = 0;
+check(sound_reflection_bounces == 1, "bounces clamped to 1");
+sound_reflection_duration = 9.0;
+check_near(sound_reflection_duration, 2.0, 0.0001, "duration clamped to 2.0");
+sound_reflection_duration = -1;
+check_near(sound_reflection_duration, 0.1, 0.0001, "duration clamped to 0.1");
+sound_reflection_sources = 200;
+check(sound_reflection_sources == 64, "sources clamped to 64");
+sound_reflection_rays = r0;
+sound_reflection_bounces = b0;
+sound_reflection_duration = d0;
+sound_reflection_sources = n0;
+
+section("on demand");
+check(tga_engine_init_offline("out/39_tembel.wav"), "NRT init");
+tga_set_listener(5, 3, 1.5, 0);
+sound_scene_reset();
+oda_kur();
+check(!tga_sim_exists(), "no simulator while reflections are off");
+double mb0 = tga_private_mb();
+sound_reflections = true;
+check(tga_sim_exists(), "built by the first sound_reflections = true");
+check(tga_sim_source_objects() == 0 && tga_reflection_pool_size() == 0, "no source and no pool entry before any sound");
+double mb1 = tga_private_mb();
+println("     private bytes: " + mb0 + " MB without, " + mb1 + " MB with the simulator (+" + (mb1 - mb0) + " MB)");
+/* Positioned sounds that never win a slot cost nothing; each slot holder
+gets one source and one pool entry. */
+sound@[] m;
+for (int i = 0; i < 12; i++)
+{
+sound@ s = sound();
+s.load(TON);
+s.volume = -60.0;
+s.set_position(1 + (i % 4) * 2, 2 + (i / 4) * 2, 1.5);
+s.play_looped();
+m.insert_last(s);
+}
+sound_reflection_sources = 4;
+tga_render(20);
+check(tga_sim_source_objects() == 4 && tga_reflection_pool_size() == 4,
+"12 sounds, 4 slots: 4 sources and 4 entries (" + tga_sim_source_objects() + ", " + tga_reflection_pool_size() + ")");
+double mb2 = tga_private_mb();
+println("     4 reflecting sounds: +" + (mb2 - mb1) + " MB, " + ((mb2 - mb1) / 4) + " MB per sound");
+sound_reflection_sources = n0;
+for (uint i = 0; i < m.length(); i++) m[i].close();
+sound_reflections = false;
+tga_render(3000);
+check(!tga_sim_exists(), "released once reflections are off and the tails rang out");
+println("     after release: +" + (tga_private_mb() - mb0) + " MB");
+tga_engine_shutdown();
+check(!tga_sim_exists(), "nothing after the engine");
+
+section("the same slot handed back becomes fresh");
+tga_engine_init_offline("out/39_taze.wav");
+tga_set_listener(5, 3, 1.5, 0);
+sound_scene_reset();
+oda_kur();
+sound_reflections = true;
+sound@ a = sound();
+a.load(TON);
+a.volume = -30.0;
+a.set_position(5, 6, 1.5);
+a.play_looped();
+tga_render(20);
+check(hazir_bekle(a, 5000), "first slot covered by a run (" + tga_sim_reflection_run_us() + " us)");
+a.stop();
+a.play_looped();
+tga_render(20);
+check(a.reflecting, "slot back after stop and play");
+check(hazir_bekle(a, 5000), "the returned slot becomes fresh after the next run");
+
+section("inputs reach the simulator through tga_update alone");
+sound@ b = sound();
+b.load(TON);
+b.volume = -30.0;
+b.set_position(4, 5, 1.5);
+b.play_looped();
+uint64 k0 = tga_sim_reflection_runs();
+timer tu;
+while (!b.reflection_ready && tu.elapsed < 5000)
+{
+tga_update();
+wait(1);
+}
+check(b.reflection_ready, "new owner fresh through tga_update only (" + (tga_sim_reflection_runs() - k0) + " runs, " + tu.elapsed + " ms)");
+check(tga_sim_reflection_runs() - k0 <= 3, "within 3 runs");
+
+section("resize while playing");
+sound_reflection_rays = (r0 == 512) ? 1024 : 512;
+check(tga_sim_exists(), "simulator rebuilt");
+tga_render(20);
+check(a.reflecting && b.reflecting, "both keep a slot after the rebuild");
+check(hazir_bekle(b, 5000), "fresh again after the rebuild");
+sound@[] c;
+for (int i = 0; i < 10; i++)
+{
+sound@ s = sound();
+s.load(TON);
+s.volume = -40.0;
+s.set_position(1 + i * 0.8, 8, 1.5);
+s.play_looped();
+c.insert_last(s);
+}
+sound_reflection_sources = 5;
+tga_render(20);
+check(sound_reflection_source_count() == 5, "5 slots with 12 sounds and sources = 5 (" + sound_reflection_source_count() + ")");
+sound_reflection_sources = 64;
+sound_reflection_rays = r0;
+tga_render(20);
+check(sound_reflection_source_count() == 12, "12 again with sources = 64 (" + sound_reflection_source_count() + ")");
+sound_reflection_sources = n0;
+for (uint i = 0; i < c.length(); i++) c[i].close();
+a.close();
+b.close();
+sound_reflections = false;
+sound_scene_reset();
+tga_engine_shutdown();
+
+yeniden_kurulum();
+kapali_kurulum();
+havuz_siniri();
+diegetik();
+calkalanma();
+bos_birakma();
+
+section("burst renders");
+patlama("out/39_oda.wav", "patlama_mono.wav", 1, true, true, 0);
+patlama("out/39_bos.wav", "patlama_mono.wav", 0, true, true, 0);
+patlama("out/39_kapali_oda.wav", "patlama_mono.wav", 1, false, true, 2);
+patlama("out/39_sag.wav", "patlama_mono.wav", 2, true, true, 0);
+patlama("out/39_sol.wav", "patlama_mono.wav", 2, true, true, 0, 3.14159265358979);
+/* The single wall's reflection arrives a few ms after the direct sound,
+inside the burst, so the side is measured on (on - off): the dry path is
+identical in both, which leaves the reflections alone. */
+patlama("out/39_sag_kapali.wav", "patlama_mono.wav", 2, false, true, 2);
+patlama("out/39_sol_kapali.wav", "patlama_mono.wav", 2, false, true, 2, 3.14159265358979);
+patlama("out/39_kesik.wav", "patlama_mono.wav", 1, true, true, 1);
+patlama("out/39_duz.wav", "patlama_mono.wav", 1, true, false, 0);
+patlama("out/39_stereo.wav", "patlama_sol.wav", 1, true, true, 0);
+patlama("out/39_stereo_kapali.wav", "patlama_sol.wav", 1, false, true, 2);
+/* DRY UNCHANGED: reflections fully running, mixed at gain 0, must be the
+reflections-off render sample for sample. */
+sound_reflection_gain = 0.0;
+patlama("out/39_oda_g0.wav", "patlama_mono.wav", 1, true, true, 0);
+patlama("out/39_stereo_g0.wav", "patlama_sol.wav", 1, true, true, 0);
+sound_reflection_gain = 1.0;
+
+section("the reflections follow the world bus");
+patlama("out/39_bus50.wav", "patlama_mono.wav", 1, true, true, 0, 0, 50, 100);
+patlama("out/39_bus0.wav", "patlama_mono.wav", 1, true, true, 0, 0, 0, 100);
+patlama("out/39_duck0.wav", "patlama_mono.wav", 1, true, true, 0, 0, 100, 0);
+patlama("out/39_duckrampa.wav", "patlama_mono.wav", 1, true, true, 3);
+
+section("the tail outlives the channel");
+biten("out/39_biten.wav", 0);
+biten("out/39_durdurulan.wav", 1);
+
+section("motion and toggling");
+hareket("out/39_hareket_kapali.wav", false, false);
+hareket("out/39_hareket_acik.wav", true, false);
+hareket("out/39_hareket_gecis.wav", false, true);
+
+section("everything off");
+kapali("out/39_hash_mono.wav", "ton_mono.wav");
+kapali("out/39_hash_stereo.wav", "ton_lr.wav");
+kapali("out/39_hash_duz_mono.wav", "ton_mono.wav", false);
+kapali("out/39_hash_duz_stereo.wav", "ton_lr.wav", false);
+}

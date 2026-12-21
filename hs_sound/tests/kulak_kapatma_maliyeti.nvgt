@@ -1,0 +1,93 @@
+#pragma namespace sound upcoming
+#pragma plugin hs_sound
+#pragma console
+
+/* WHAT DOES CLOSING COST THE GAME THREAD, end to end?
+ *
+ * The user's worry: if one sound takes a long time to close, a lot of sounds
+ * closing at once could lock the game. That is worth measuring rather than
+ * reasoning about, because several different delays exist in this engine and
+ * only one of them is on the game thread:
+ *
+ *     out-of-range fade to -60 dB   146 ms   mixer thread, costs the game nothing
+ *     stop() fade                    10 ms   mixer thread
+ *     one FMOD_Sound_Release      up to 10 ms  GAME THREAD - this is the one
+ *     drain call, capped at 8     measured below
+ *
+ * The release is the only one that blocks the caller, and the drain is capped
+ * at 8 releases per call precisely because an uncapped one was measured at 3.4
+ * SECONDS with 800 sources. The cap turns a freeze into a spread, so the
+ * question becomes: how long does close() itself take, how long does the whole
+ * teardown take to finish, and what is the worst single hitch along the way?
+ *
+ * Three numbers are reported per scene and they answer different things:
+ *   close() dongusu   what the game waits for when it asks
+ *   tam bosalma       how long until nothing is held any more
+ *   en kotu cagri     the worst single hitch, against a 10.7 ms mixer budget */
+
+void bekle_bir()
+{
+tga_update();
+wait(5);
+}
+
+void olc(string ad, int adet)
+{
+sound@[] s(adet);
+for (int i = 0; i < adet; i++)
+{
+@s[i] = sound();
+s[i].load("audio/tone440_st_48k_10s.wav");
+s[i].volume = -50.0;
+double a = 6.2831853 * i / (adet > 0 ? adet : 1);
+s[i].set_position(20 * sin(a), 20 * cos(a), 0);
+s[i].play();
+}
+tga_update();
+wait(400);
+
+tga_drain_stats_reset();
+/* The close loop itself: this is what the game is blocked for at the moment
+it asks. */
+uint64 t0 = ticks();
+for (int i = 0; i < adet; i++) s[i].close();
+uint64 kapat_ms = ticks() - t0;
+
+/* Then the drain, one call per frame, until nothing is held. A frame is 5 ms
+here, which is faster than the game's loop, so this is a pessimistic count of
+how many frames the spread takes. */
+uint64 t1 = ticks();
+int kare = 0;
+while (tga_live_now() > 0 || tga_pending_size() > 0)
+{
+bekle_bir();
+kare++;
+if (kare > 2000) break;
+}
+uint64 bosalt_ms = ticks() - t1;
+
+println("");
+println("  " + ad);
+println("     close() dongusu      " + kapat_ms + " ms   (oyun burada bekliyor)");
+println("     tam bosalma          " + bosalt_ms + " ms, " + kare + " kare");
+println("     en kotu tek cagri    " + tga_drain_us_max() + " us   (mikser butcesi 10700)");
+println("     tek ses birakma      en kotu " + tga_snd_rel_us_max() + " us");
+println("     kalan canli DSP      " + tga_live_now() + "   bekleyen " + tga_pending_size());
+}
+
+void main()
+{
+tga_set_max_channels(4093);
+tga_set_software_channels(512);
+if (!tga_engine_init()) { println("motor kurulamadi"); return; }
+tga_set_listener(0, 0, 0, 0);
+
+olc("1 ses", 1);
+olc("50 ses", 50);
+olc("200 ses", 200);
+olc("800 ses", 800);
+
+println("");
+tga_engine_shutdown();
+println("bitti");
+}

@@ -1,0 +1,41 @@
+#pragma namespace sound upcoming
+#pragma plugin hs_sound
+#pragma console
+
+/* TEKRARLI AC/KAPAT -- baslangic ve bitis sinirlarini ust uste dinlemek icin.
+Bir tik en iyi burada duyulur: dalganin ORTASINDA kesilen bir ses, o anki
+degerinden sifira atlar ve o atlama bir basamaktir.
+
+Bu, cevrimdisi olcumumun atladigi durum: son_basamak ses DOGAL olarak
+bittikten sonra olculmustu, yani zaten sifirdi. Dalga ortasinda kesme hic
+olculmedi. */
+
+void main()
+{
+if(!tga_engine_init())
+{
+println("motor kurulamadi");
+return;
+}
+sound@ s=sound();
+if(!s.load("audio/tone440_st_48k_10s.wav"))
+{
+println("ton yuklenemedi");
+tga_engine_shutdown();
+return;
+}
+s.volume=4.5;
+println("8 kez: 700 ms cal, kes, 250 ms sessizlik");
+for(int i=1;i<=8;i++)
+{
+println("  "+i+" ac");
+s.play();
+wait(700);
+s.stop();
+println("  "+i+" kapat");
+wait(250);
+}
+s.close();
+println("bitti");
+tga_engine_shutdown();
+}

@@ -1,0 +1,81 @@
+#pragma namespace sound upcoming
+#pragma plugin hs_sound
+#pragma console
+
+/* DOES FLOORING THE DISTANCE HARM US?
+ *
+ * Two candidates, and this probe measures the one that is not already decided
+ * by arithmetic.
+ *
+ * ALREADY CERTAIN, no measurement needed: floor() collapses the whole range
+ * 0 <= d < 1 onto volume = 1.0, so inside the first unit there is no distance
+ * cue at all. The game reaches that state - the src box clips a source onto
+ * the listener.
+ *
+ * THE ONE TO MEASURE: floor() is a THRESHOLD, and a source sitting near an
+ * integer distance crosses it back and forth on the smallest movement. Each
+ * crossing is 0.8 dB, so a source hovering at a boundary can produce a 0.8 dB
+ * tremolo at whatever rate it jitters - classic quantisation chatter, and it
+ * would be heard in game as a warble rather than as a step.
+ *
+ * THREE SCENES, same tiny oscillation of +-0.02 units at 4 Hz:
+ *   sinirda    centred on 5.0, straddling the threshold
+ *   ortada     centred on 5.5, nowhere near one
+ * and each run with quantisation on and off, so the comparison isolates the
+ * flooring rather than the motion.
+ *
+ * An oscillation this small is below anything a distance law should respond
+ * to: 0.04 units out of a 125 unit range is 0.03% , worth 0.0003 dB under a
+ * continuous law. Anything larger than that in the output is the threshold
+ * talking. */
+
+const double GENLIK = 0.02;
+const double FREKANS = 4.0;
+const int SURE_MS = 3000;
+const int ADIM_MS = 5;
+
+void kos(string ad, double merkez, bool yuvarla)
+{
+string yol = "out/titreme_" + ad + ".wav";
+if (!tga_engine_init_offline(yol)) { println("NRT kurulamadi"); return; }
+king_distance_quantize = yuvarla;
+tga_set_listener(0, 0, 0, 0);
+
+sound s;
+/* 440 Hz here, not 110: this measures an ENVELOPE modulation, not a
+sample-to-sample step, so the carrier only has to be dense enough to fill
+every analysis window. */
+s.load("audio/tone440_st_48k_10s.wav");
+s.volume = 0.0;
+s.set_position(merkez, 0, 0);
+s.play();
+tga_render(100);
+
+int adim = SURE_MS / ADIM_MS;
+for (int i = 0; i < adim; i++)
+{
+double t = double(i) * ADIM_MS / 1000.0;
+double d = merkez + GENLIK * sin(6.2831853 * FREKANS * t);
+s.set_position(d, 0, 0);
+tga_render(ADIM_MS);
+}
+tga_engine_shutdown();
+println("  " + ad + ": merkez " + merkez + " +-" + GENLIK + ", yuvarla="
+  + (yuvarla ? "E" : "H") + " -> " + yol);
+}
+
+void main()
+{
+println("kazanc modu " + tga_get_gain_mode() + " (RAMPA bekleniyor)");
+println(GENLIK + " birim genlikli " + FREKANS + " Hz salinim");
+println("surekli yasada bu salinimin degeri: "
+  + (100.0 * 2.0 * GENLIK / 125.0) + " dB");
+println("");
+for (uint i = 0; i < ARGS.length(); i++)
+{
+if (ARGS[i] == "sy") kos("sinir_yuvarla", 5.0, true);
+else if (ARGS[i] == "sh") kos("sinir_ham", 5.0, false);
+else if (ARGS[i] == "oy") kos("orta_yuvarla", 5.5, true);
+else if (ARGS[i] == "oh") kos("orta_ham", 5.5, false);
+}
+}

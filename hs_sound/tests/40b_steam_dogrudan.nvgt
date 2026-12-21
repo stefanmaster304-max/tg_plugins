@@ -1,0 +1,464 @@
+#pragma namespace sound upcoming
+#pragma plugin hs_sound
+#pragma console
+#include "_harness.nvgt"
+
+/* THE SWITCHABLE DIRECT PATH: king_phonon_propagation.
+ *
+ * false is `hand`, exactly the chain before this task: tg_audio's distance
+ * curve and the script's occlusion (cutoff and dB). true is `steam`: the
+ * distance curve stays ours, the script's occlusion is ignored for the dry
+ * path, and Steam Audio's occlusion, transmission and air absorption are
+ * applied instead, smoothed per block (tga_dsp.h, tga_steam_adim). A direct-only
+ * simulator (tga_sim.h, THE STEAM DIRECT PATH) covers EVERY positioned sound,
+ * not only the reflection slots, and is built only while steam is on and a
+ * scene exists - with reflections off no reflection resource is allocated.
+ *
+ * This script renders; steam_kontrol.py reads the wavs back and asserts the
+ * levels, the clicks and the hashes. Listener at the origin facing +y; a
+ * 250 Hz tone ahead (air absorption is a high-frequency loss, so the level
+ * comparison measures the path, not the air), -6 dB so nothing clips.
+ *
+ * The wall: 0.5 m of concrete (Steam Audio's own concrete values) across the
+ * whole line of sight at y 2.25..2.75; the source at 5 m is behind it. */
+
+const string FIX = "out/stereo/";
+const string TON = "out/stereo/ton250_mono.wav";
+const string TON_ST = "out/stereo/ton250_lr.wav";
+const string TON440 = "audio/tone440_mono_48k.wav";
+
+void beton()
+{
+sound_scene_add_acoustic("concrete", 0.05, 0.07, 0.08, 0.05, 0.015, 0.002, 0.001);
+}
+
+/* 0: nothing; 1: the wall across the line of sight; 2: a wall off to the
+right, not between; 3: half a wall, covering x < 0 only; 4: a closed wooden
+door, a 1 m box around (0, 3, 0) - a door cell, edges at +-0.5. */
+void sahne_kur(int sahne)
+{
+sound_scene_reset();
+if (sahne == 0) return;
+beton();
+sound_scene_add_acoustic("wood", 0.11, 0.07, 0.06, 0.05, 0.070, 0.014, 0.005);
+if (sahne == 4) sound_scene_add_box(1, -0.5, 0.5, 2.5, 3.5, -0.5, 0.5, "wood");
+/* 5: darkness_and_dead's floor under a player standing at z 0 - a one-cell
+platform fed as a flat 20 x 20 plane at z -0.5; 6: a thick platform, a solid
+slab from -5.5 to -0.5. */
+if (sahne == 5) sound_scene_add_box(1, -10, 10, -10, 10, -0.5, -0.5, "concrete");
+if (sahne == 6) sound_scene_add_box(1, -10, 10, -10, 10, -5.5, -0.5, "concrete");
+/* 7: the door of 4 with a concrete wall cell abutting it on the listener's
+side (y 1.5..2.5): a sound in the door leaves the door into that wall, which
+stands between it and the listener and must occlude it. 8: the door and an
+overlapping concrete box (y 2.0..3.2) that also holds the door's centre: both
+are the sound's own boxes and it leaves both, into the open. 9: the door
+inside a big concrete room box that also holds the listener (no face of it
+between them): the sound leaves the door alone and is heard. The room is
+added first so that it is the first box a lookup meets. */
+if (sahne == 9) sound_scene_add_box(1, -8, 8, -8, 8, -2, 2, "concrete");
+if (sahne == 7 || sahne == 8 || sahne == 9) sound_scene_add_box(2, -0.5, 0.5, 2.5, 3.5, -0.5, 0.5, "wood");
+if (sahne == 7) sound_scene_add_box(3, -0.5, 0.5, 1.5, 2.5, -0.5, 0.5, "concrete");
+if (sahne == 8) sound_scene_add_box(3, -0.5, 0.5, 2.0, 3.2, -0.5, 0.5, "concrete");
+if (sahne == 1) sound_scene_add_box(1, -10, 10, 2.25, 2.75, -10, 10, "concrete");
+else if (sahne == 2) sound_scene_add_box(1, 8, 8.5, -10, 10, -10, 10, "concrete");
+else if (sahne == 3) sound_scene_add_box(1, -10, 0, 2.25, 2.75, -10, 10, "concrete");
+}
+
+/* One looping sound for 1.5 s. Returns its direct occlusion at the end (-1:
+no steam values). */
+double render(string cikti, string dosya, double x, double y, bool steam, int sahne, bool yansima = false, string bus = "", double z = 0)
+{
+tga_engine_init_offline(cikti);
+tga_set_listener(0, 0, 0, 0);
+king_phonon_propagation = steam;
+sahne_kur(sahne);
+sound_reflections = yansima;
+tga_passthrough_reset();
+sound@ s = sound();
+if (!s.load(dosya)) println("YUKLENEMEDI " + dosya);
+if (bus != "") s.bus = bus;
+s.volume = -6.0;
+s.set_position(x, y, z);
+s.play_looped();
+tga_render(1500);
+double occ = s.direct_occlusion;
+if (tga_passthrough_count() != 0) println("  UYARI gecirme blogu: " + tga_passthrough_count());
+s.close();
+king_phonon_propagation = false;
+sound_reflections = false;
+sound_scene_reset();
+tga_engine_shutdown();
+return occ;
+}
+
+/* A 440 Hz tone moving from x = 6 to -6 and back at y = 5 for 3 s, behind
+half a wall (x < 0), so the path is occluded for half the time. It starts on
+the open side: the clicks are counted on (render - hand), and an occluded
+start would put the hand render's own onset into that difference. kip 0
+hand, 1 steam, 2 toggled every 200 ms. */
+void hareket(string cikti, int kip)
+{
+tga_engine_init_offline(cikti);
+tga_set_listener(0, 0, 0, 0);
+king_phonon_propagation = kip == 1;
+sahne_kur(3);
+sound@ s = sound();
+s.load(TON440);
+s.volume = -12.0;
+s.set_position(6, 5, 0);
+s.play_looped();
+for (int i = 0; i < 150; i++)
+{
+double f = (i % 75) / 75.0;
+double x = (i < 75) ? 6 - 12 * f : -6 + 12 * f;
+s.set_position(x, 5, 0);
+if (kip == 2 && i % 10 == 0) king_phonon_propagation = !king_phonon_propagation;
+tga_render(20);
+}
+s.close();
+king_phonon_propagation = false;
+sound_scene_reset();
+tga_engine_shutdown();
+}
+
+/* THE STEAM -> HAND BYPASS. 40_stereo_kaynak's ton looping 3 units ahead,
+behind the wall, for 2 s. on = true: steam for the first 400 ms - the sound
+is occluded by it - then hand, so its steam gain glides back to 1 and the
+effect is bypassed. on = false: hand throughout. Once the glide and the
+HRTF's memory of the occluded input are over, the two files must be byte for
+byte equal: the bypassed chain IS the hand chain. steam_kontrol.py checks
+both halves (occluded at first, equal from 1.5 s on). That 39_yansima's own
+hash renders still match the fcc3d97 constants is what ties the hand chain
+itself to the build before Task 4. */
+void kapali(string cikti, string dosya, bool on, bool hrtf = true)
+{
+tga_engine_init_offline(cikti);
+tga_set_listener(0, 0, 0, 0);
+king_global_hrtf = hrtf;
+sahne_kur(1);
+king_phonon_propagation = on;
+sound@ s = sound();
+s.load(FIX + dosya);
+s.volume = -6.0;
+s.set_position(0, 3, 0);
+s.play_looped();
+tga_render(400);
+if (on) check(s.direct_occlusion >= 0 && s.direct_occlusion < 0.5, cikti + ": steam occluded the sound before the switch");
+king_phonon_propagation = false;
+tga_render(1600);
+s.close();
+sound_scene_reset();
+tga_engine_shutdown();
+king_global_hrtf = true;
+}
+
+/* THE ONSET, live-like. The scene is committed and the direct simulator built
+by a first render; then the sound is played and its blocks are mixed with no
+simulator frame at all (tga_render_mix), which is what a device does between
+two game frames. Its first blocks must already carry the wall. */
+double canli(string cikti, int sahne)
+{
+tga_engine_init_offline(cikti);
+tga_set_listener(0, 0, 0, 0);
+king_phonon_propagation = true;
+sahne_kur(sahne);
+tga_render(20);
+sound@ s = sound();
+s.load(TON);
+s.volume = -6.0;
+s.set_position(0, 5, 0);
+s.play_looped();
+double occ = s.direct_occlusion;
+tga_render_mix(60);
+s.close();
+king_phonon_propagation = false;
+sound_scene_reset();
+tga_engine_shutdown();
+return occ;
+}
+
+/* THE STOP FADE behind the wall: 500 ms of the looping tone, stop() (a 10 ms
+fade) and 100 ms more. The fade must stay behind the wall. */
+void durdur(string cikti, int sahne)
+{
+tga_engine_init_offline(cikti);
+tga_set_listener(0, 0, 0, 0);
+king_phonon_propagation = true;
+sahne_kur(sahne);
+sound@ s = sound();
+s.load(TON);
+s.volume = -6.0;
+s.set_position(0, 5, 0);
+s.play_looped();
+tga_render(500);
+s.stop();
+tga_render(100);
+s.close();
+king_phonon_propagation = false;
+sound_scene_reset();
+tga_engine_shutdown();
+}
+
+/* THE TOGGLE WITH THE SCRIPT'S OCCLUSION ON: a static tone 5 m ahead in the
+open, the script's occlusion at -20 dB and 2 kHz, the mode toggled every
+500 ms from 500 ms on (long enough for the glide to cover most of the way).
+Hand applies the script's 20 dB, steam does not, so every toggle moves the
+level by 20 dB - which must glide, not step. gecis false is the hand-only
+reference the clicks are counted against. The source is static on purpose:
+a moving source's HRTF output carries high-frequency events of its own that
+the hand render's lowpass removes and the steam render keeps, so a moving
+comparison would count the HRTF, not the toggle. */
+void betik_gecis(string cikti, bool gecis)
+{
+tga_engine_init_offline(cikti);
+tga_set_listener(0, 0, 0, 0);
+king_phonon_propagation = false;
+sound@ s = sound();
+s.load(TON440);
+s.volume = -6.0;
+s.occlusion_db = 20.0;
+s.occlusion_cutoff = 2000.0;
+s.set_position(0, 5, 0);
+s.play_looped();
+for (int i = 0; i < 100; i++)
+{
+if (gecis && i > 0 && i % 25 == 0) king_phonon_propagation = !king_phonon_propagation;
+tga_render(20);
+}
+s.close();
+king_phonon_propagation = false;
+tga_engine_shutdown();
+}
+
+/* N looping sounds in a room with interior walls: memory, the game thread's
+direct frame and the mixer's cost, hand against steam. */
+void maliyet(int adet)
+{
+tga_set_max_channels(4093);
+tga_set_software_channels(512);
+tga_engine_init_offline("out/40b_maliyet.wav");
+tga_set_listener(0, 0, 1.5, 0);
+beton();
+sound_scene_reset();
+sound_scene_add_box(1, -30, 30, -30, 30, -0.5, 0, "concrete");
+sound_scene_add_box(2, -30, 30, -30, 30, 4, 4.5, "concrete");
+sound_scene_add_box(3, -30.5, -30, -30, 30, 0, 4, "concrete");
+sound_scene_add_box(4, 30, 30.5, -30, 30, 0, 4, "concrete");
+sound_scene_add_box(5, -30, 30, -30.5, -30, 0, 4, "concrete");
+sound_scene_add_box(6, -30, 30, 30, 30.5, 0, 4, "concrete");
+for (int i = 0; i < 10; i++) sound_scene_add_box(10 + i, -25 + i * 5, -24.5 + i * 5, -20, 20, 0, 4, "concrete");
+sound@[] s(adet);
+for (int i = 0; i < adet; i++)
+{
+@s[i] = sound();
+s[i].load(TON440);
+s[i].volume = -40.0;
+double a = 6.2831853 * i / adet;
+s[i].set_position(20 * sin(a), 20 * cos(a), 1.5);
+s[i].play_looped();
+}
+tga_render(100);
+double mb0 = tga_private_mb();
+double el = olc();
+king_phonon_propagation = true;
+tga_render(100);
+double mb1 = tga_private_mb();
+check(tga_direct_sim_exists() && !tga_sim_exists(), adet + " sounds: the direct simulator exists, the reflection one does not");
+check(tga_direct_source_objects() == adet, adet + " sounds: one direct source each (" + tga_direct_source_objects() + ")");
+/* The direct frame at 1 (raycast), 4 and 8 occlusion samples; the default
+last, so the rest of the measurement runs at it. Each twice: with the
+listener moving (turning and stepping every frame, so every sound is
+simulated every frame) and with it still (nothing moves at all, so nothing
+needs simulating). */
+int ornek0 = sound_occlusion_samples;
+array<int> ornekler = {4, 8, ornek0};
+double us = 0, us_dur = 0;
+int aktif_hareket = 0, aktif_dur = 0;
+for (uint k = 0; k < ornekler.length(); k++)
+{
+sound_occlusion_samples = ornekler[k];
+us = 0;
+aktif_hareket = 0;
+for (int i = 0; i < 50; i++)
+{
+tga_set_listener(0.02 * i, 0, 1.5, i * 3);
+tga_render(10);
+us += tga_direct_run_us();
+aktif_hareket += tga_direct_sources_active();
+}
+us /= 50;
+tga_set_listener(0, 0, 1.5, 0);
+tga_render(10);
+us_dur = 0;
+aktif_dur = 0;
+for (int i = 0; i < 50; i++) { tga_render(10); us_dur += tga_direct_run_us(); aktif_dur += tga_direct_sources_active(); }
+us_dur /= 50;
+println("     " + adet + " sounds, " + ornekler[k] + " occlusion sample(s): direct frame " + us + " us moving, " + us_dur + " us still");
+}
+check(aktif_hareket == 50 * adet, adet + " sounds: a moving listener re-simulates every sound every frame (" + aktif_hareket + ")");
+check(aktif_dur == 0, adet + " sounds: with nothing moving no sound is re-simulated (" + aktif_dur + ")");
+s[0].set_position(20 * sin(0.1), 20 * cos(0.1), 1.5);
+tga_render(10);
+check(tga_direct_sources_active() == 1, adet + " sounds: one sound moved, one re-simulated (" + tga_direct_sources_active() + ")");
+s[0].set_position(0, 20, 1.5);
+tga_render(10);
+double st = olc();
+int ortulu = 0;
+for (int i = 0; i < adet; i++) if (s[i].direct_occlusion >= 0 && s[i].direct_occlusion < 0.5) ortulu++;
+println("     " + adet + " sounds: +" + (mb1 - mb0) + " MB (" + ((mb1 - mb0) * 1024 / adet) + " KB per sound), direct frame "
+  + us + " us, mixer " + el + " -> " + st + " Mcyc per 100 blocks (" + ((st - el) / 100) + " Mcyc per block), "
+  + ortulu + " occluded");
+check(ortulu > 0 && ortulu < adet, adet + " sounds: some are occluded and some are not (" + ortulu + ")");
+check(mb1 - mb0 < 0.05 * adet + 5, adet + " sounds: no reflection IR memory (under 50 KB per sound)");
+check(us < 5000, adet + " sounds: the direct frame is under 5 ms");
+king_phonon_propagation = false;
+tga_render(20);
+check(!tga_direct_sim_exists(), adet + " sounds: released when steam goes off");
+for (int i = 0; i < adet; i++) s[i].close();
+sound_scene_reset();
+tga_engine_shutdown();
+}
+
+/* Millions of cycles for 100 blocks, best of 3 (40_stereo_kaynak's method). */
+double olc()
+{
+double en = 1e300;
+for (int k = 0; k < 3; k++)
+{
+double c0 = tga_thread_cycles();
+for (int i = 0; i < 100; i++) tga_render(1);
+double mc = (tga_thread_cycles() - c0) / 1e6;
+if (mc < en) en = mc;
+}
+return en;
+}
+
+void main()
+{
+try
+{
+run();
+}
+catch
+{
+println("ERROR " + get_exception_info());
+}
+ozet();
+}
+
+void run()
+{
+section("settings and lifetime");
+check(!king_phonon_propagation, "hand by default");
+check(sound_occlusion_samples == 1, "one occlusion sample (raycast) by default");
+sound_occlusion_samples = 99;
+check(sound_occlusion_samples == 16, "occlusion samples clamped to 16");
+sound_occlusion_samples = 1;
+
+/* FIRST, while no box has ever existed in this process: steam with no scene
+at all. No simulator is built; only air absorption applies. */
+section("(c) steam with no scene equals hand, 1 / 5 / 20 m");
+array<string> mesafe = {"1", "5", "20"};
+for (uint i = 0; i < mesafe.length(); i++)
+{
+double d = parse_float(mesafe[i]);
+render("out/40b_el_" + mesafe[i] + ".wav", TON, 0, d, false, 0);
+double o = render("out/40b_steam_" + mesafe[i] + ".wav", TON, 0, d, true, 0);
+check(o < 0, "steam " + mesafe[i] + " m with no scene: no occlusion values (" + o + ")");
+}
+tga_engine_init_offline("out/40b_tembel.wav");
+check(tga_air_absorption_error() < 1e-5, "the DSP's air absorption equals Steam Audio's (" + tga_air_absorption_error() + ")");
+king_phonon_propagation = true;
+tga_render(20);
+check(!tga_direct_sim_exists(), "no scene: no direct simulator");
+sahne_kur(1);
+tga_render(20);
+check(tga_direct_sim_exists(), "a scene: the direct simulator is built");
+check(!tga_sim_exists(), "and no reflection simulator (reflections off)");
+check(tga_direct_source_objects() == 0, "no source before any sound");
+king_phonon_propagation = false;
+tga_render(20);
+check(!tga_direct_sim_exists(), "steam off: released");
+sound_scene_reset();
+tga_engine_shutdown();
+
+section("(a) (b) (e) the wall");
+double ob = render("out/40b_bos_steam.wav", TON, 0, 5, true, 0);
+double od = render("out/40b_duvar_steam.wav", TON, 0, 5, true, 1);
+println("     occlusion behind the wall " + od);
+check(od >= 0 && od < 0.5, "(a) steam sees the wall (occlusion " + od + ")");
+render("out/40b_el_duvar.wav", TON, 0, 5, false, 1);
+double oy = render("out/40b_yan_steam.wav", TON, 0, 5, true, 2);
+check(oy > 0.99, "a wall off to the side does not occlude (" + oy + ")");
+render("out/40b_yan_el.wav", TON, 0, 5, false, 2);
+render("out/40b_duvar_yansima.wav", TON, 0, 5, true, 1, true);
+
+section("(f) stereo source behind the wall");
+render("out/40b_st_bos.wav", TON_ST, 0, 5, true, 0);
+render("out/40b_st_duvar.wav", TON_ST, 0, 5, true, 1);
+
+section("(d) moving behind half a wall, toggled every 200 ms");
+hareket("out/40b_hareket_el.wav", 0);
+hareket("out/40b_hareket_steam.wav", 1);
+hareket("out/40b_hareket_gecis.wav", 2);
+betik_gecis("out/40b_betik_gecis.wav", true);
+betik_gecis("out/40b_betik_el.wav", false);
+
+section("onset: a new sound's first blocks are already occluded (live-like)");
+double oc = canli("out/40b_canli_duvar.wav", 1);
+canli("out/40b_canli_bos.wav", 0);
+check(oc >= 0 && oc < 0.5, "occlusion values exist at play(), before any update (" + oc + ")");
+
+section("stop() behind the wall: the fade stays behind it");
+durdur("out/40b_dur_duvar.wav", 1);
+durdur("out/40b_dur_bos.wav", 0);
+
+section("steam occludes only diegetic buses");
+double ou = render("out/40b_ui_duvar.wav", TON, 0, 5, true, 1, false, "ui");
+render("out/40b_ui_bos.wav", TON, 0, 5, true, 0, false, "ui");
+double om = render("out/40b_muzik_duvar.wav", TON, 0, 5, true, 1, false, "music");
+render("out/40b_muzik_bos.wav", TON, 0, 5, true, 0, false, "music");
+check(ou < 0 && om < 0, "a positioned ui or music sound gets no simulated values (" + ou + ", " + om + ")");
+double oa = render("out/40b_ortam_duvar.wav", TON, 0, 5, true, 1, false, "ambience");
+double ov = render("out/40b_ses_duvar.wav", TON, 0, 5, true, 1, false, "voice");
+check(oa >= 0 && oa < 0.5 && ov >= 0 && ov < 0.5, "ambience and voice sounds are occluded (" + oa + ", " + ov + ")");
+/* Music a thing in the world plays goes on radio, a diegetic child, and is
+occluded like any world sound while the music bus is not. */
+double orad = render("out/40b_radyo_duvar.wav", TON, 0, 5, true, 1, false, "radio");
+check(orad >= 0 && orad < 0.5, "a radio sound is occluded (" + orad + ")");
+
+section("a source inside a box is not occluded by that box");
+double ki = render("out/40b_kapi_ic.wav", TON, 0, 3, true, 4);
+render("out/40b_kapi_bos.wav", TON, 0, 3, true, 0);
+double ka = render("out/40b_kapi_arka.wav", TON, 0, 5, true, 4);
+check(ki > 0.99, "a source at the centre of a closed door sees the listener (occlusion " + ki + ")");
+check(ka >= 0 && ka < 0.5, "a source behind the door is still occluded by it (" + ka + ")");
+double kd = render("out/40b_kapi_duvar.wav", TON, 0, 3, true, 7);
+check(kd >= 0 && kd < 0.5, "a source in a door leaves only the door: the wall abutting it on the listener's side still occludes it (" + kd + ")");
+double kc = render("out/40b_kapi_cift.wav", TON, 0, 3, true, 8);
+check(kc > 0.99, "a source in two overlapping boxes leaves both (" + kc + ")");
+double kr = render("out/40b_kapi_oda.wav", TON, 0, 3, true, 9);
+check(kr > 0.99, "a box holding both the source and the listener is not left, the door inside it is (" + kr + ")");
+
+section("the floor under the player");
+render("out/40b_zemin_bos.wav", TON, 8, 3, true, 0);
+double oz = render("out/40b_zemin_duz.wav", TON, 8, 3, true, 5);
+double ob2 = render("out/40b_zemin_blok.wav", TON, 8, 3, true, 6);
+println("     occlusion over a flat floor " + oz + ", over a slab " + ob2);
+check(oz > 0.99 && ob2 > 0.99, "a ray at z 0 does not hit a floor at z -0.5 (" + oz + ", " + ob2 + ")");
+render("out/40b_blok_ic_bos.wav", TON, 8, 3, true, 0, false, "", -3);
+double obi = render("out/40b_blok_ic.wav", TON, 8, 3, true, 6, false, "", -3);
+check(obi > 0.99, "a source inside the slab is moved to its top face, not occluded by it (" + obi + ")");
+
+section("hand after steam: the bypass is byte-exact");
+kapali("out/40b_hash_mono.wav", "ton_mono.wav", true);
+kapali("out/40b_ref_mono.wav", "ton_mono.wav", false);
+kapali("out/40b_hash_stereo.wav", "ton_lr.wav", true);
+kapali("out/40b_ref_stereo.wav", "ton_lr.wav", false);
+kapali("out/40b_hash_duz_mono.wav", "ton_mono.wav", true, false);
+kapali("out/40b_ref_duz_mono.wav", "ton_mono.wav", false, false);
+
+section("cost: 64 and 256 positioned sounds in steam mode");
+maliyet(64);
+maliyet(256);
+}

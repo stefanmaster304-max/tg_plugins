@@ -1,0 +1,252 @@
+#pragma namespace sound upcoming
+#pragma plugin hs_sound
+#pragma console
+#include "_harness.nvgt"
+
+/* THE BUS TREE, and why there has to be one.
+ *
+ * Until now the engine had two destinations: one world group carrying the
+ * listener's medium filter, and FMOD's master for everything else. Sleep is
+ * what that cannot express. The user wants, while asleep: world, ambience and
+ * voice chat all lowered, while music, the interface and a sleep-background
+ * sound stay up. Two destinations cannot name five groups.
+ *
+ *     master                 sound_master_volume (a percentage, tga_uyum.h)
+ *     +- diegetic            THE MEDIUM FILTER LIVES HERE
+ *     |  +- world            steps, guns, objects, NPCs, doors
+ *     |  +- ambience         ambience loops, night, rain, wind
+ *     |  +- voice            voice chat
+ *     +- state               sleep breathing, heartbeat - inside the head
+ *     +- music               musicpool
+ *     +- ui                  menus, play_dry, notifications
+ *
+ * WHY `diegetic` EXISTS AS A PARENT. Ambience must be filtered by the medium
+ * (underwater you do not hear wind clearly) but must duck separately from the
+ * world. The filter used to sit on the world group, which is exactly what made
+ * the sleep case impossible: ducking the group that carries the filter ducks
+ * ambience with it. One level up and both fall out. Music must NOT be
+ * filtered, so it stays outside.
+ *
+ * WHY `state` EXISTS. The sleep background has to be a bus that does not duck
+ * and is not filtered. On `music` a player who turns music off loses it; on
+ * `ui` the interface slider governs it. Reusable later: heartbeat, drowning.
+ *
+ * TWO GAINS PER BUS, player and duck, multiplied into the group's volume. One
+ * value would make the sleep duck overwrite the player's own setting - the
+ * same trap master volume has with a fade, and it is cheaper to avoid now than
+ * to find later.
+ *
+ * MEASURED AS LEVELS, NOT SPECTRUM. The parentage of a group cannot be read
+ * back from FMOD through this API, so it is measured: halve `diegetic` and a
+ * world sound and an ambience sound must both halve while music does not.
+ * That is what proves the tree, and a level has no estimator variance to fight
+ * (30_dinleyici_ortami already holds down the medium's COLOUR; here the
+ * question is routing). For the same reason the material is a 2 kHz tone: with
+ * the medium at 350 Hz the filter shows up directly as a level drop.
+ *
+ * The sounds are STATIONARY on purpose - no set_position. That is the path the
+ * player's own clap, gun and item sounds take, it is the path the routing
+ * decision actually runs on, and it keeps HRTF and distance out of the level. */
+
+const string TON = "audio/tone2000_st_48k_10s.wav";
+
+/* One scene. Bus gains are set by the caller BEFORE this runs and survive the
+engine coming up, because they are a setting and not engine state - the game
+writes them once at startup, long before anything plays. */
+void render(string ad, string bus, double kesim = 0)
+{
+check(tga_engine_init_offline("out/33_" + ad + ".wav"), "NRT init " + ad);
+sound_environment_set_listener_medium(kesim, 0.5);
+tga_set_listener(0, 0, 0, 0);
+sound s;
+s.load(TON);
+s.volume = 0.0;
+s.bus = bus;
+check(s.bus == bus, "ses " + bus + " bus'inda (" + s.bus + ")");
+s.play();
+tga_render(600);
+tga_engine_shutdown();
+}
+
+void main()
+{
+section("BUS ISIMLERI");
+check(sound_bus_exists("world"), "world var");
+check(sound_bus_exists("ambience"), "ambience var");
+check(sound_bus_exists("diegetic"), "diegetic var");
+check(sound_bus_exists("voice"), "voice var");
+check(sound_bus_exists("state"), "state var");
+check(sound_bus_exists("music"), "music var");
+check(sound_bus_exists("ui"), "ui var");
+check(sound_bus_exists("radio"), "radio var");
+/* An unknown name must be refused rather than silently creating a bus nobody
+routes to: a typo in the game would then "work" and be inaudible. */
+check(!sound_bus_exists("yok_boyle_bir_bus"), "bilinmeyen ad YOK");
+check(!sound_bus_exists(""), "bos ad YOK");
+
+section("VARSAYILANLAR");
+sound_bus_reset();
+check_near(sound_get_bus_volume("world"), 100.0, 0.01, "world volume varsayilan 100");
+check_near(sound_get_bus_duck("world"), 100.0, 0.01, "world duck varsayilan 100");
+check_near(sound_get_bus_volume("music"), 100.0, 0.01, "music volume varsayilan 100");
+check_near(sound_get_bus_duck("state"), 100.0, 0.01, "state duck varsayilan 100");
+
+section("YAZ-OKU VE KIRPMA");
+sound_set_bus_volume("world", 40.0);
+check_near(sound_get_bus_volume("world"), 40.0, 0.01, "volume yazilip geri okunuyor");
+sound_set_bus_duck("world", 25.0);
+check_near(sound_get_bus_duck("world"), 25.0, 0.01, "duck yazilip geri okunuyor");
+/* Clamped like the master volume is: king cannot amplify through its gain and
+neither can this, so a bad value cannot explode the mix. */
+sound_set_bus_volume("world", 500.0);
+check_near(sound_get_bus_volume("world"), 100.0, 0.01, "volume tepeye kirpiliyor");
+sound_set_bus_volume("world", -20.0);
+check_near(sound_get_bus_volume("world"), 0.0, 0.01, "volume tabana kirpiliyor");
+sound_set_bus_duck("world", 500.0);
+check_near(sound_get_bus_duck("world"), 100.0, 0.01, "duck tepeye kirpiliyor");
+/* A write to a name that does not exist must change nothing and must not
+crash - the game will get a name wrong one day. */
+sound_set_bus_volume("yok_boyle_bir_bus", 10.0);
+check_near(sound_get_bus_volume("world"), 0.0, 0.01, "bilinmeyen ada yazmak baskasini BOZMUYOR");
+check_near(sound_get_bus_volume("yok_boyle_bir_bus"), 0.0, 0.01, "bilinmeyen ad 0 donduruyor");
+sound_bus_reset();
+check_near(sound_get_bus_volume("world"), 100.0, 0.01, "reset varsayilana donduruyor");
+
+section("SESIN BUS'I VE interface_sound GERIYE UYUM");
+check(tga_engine_init_offline("out/33_atama.wav"), "NRT init atama");
+sound a;
+a.load(TON);
+check(a.bus == "world", "varsayilan bus WORLD -- fx_at gecen sesler dunya sesi");
+/* interface_sound is what sound_pool already writes (one line decides it:
+`interface_sound = (@fx == null)`), so it has to keep working unchanged. It is
+now an alias for the ui bus rather than a second mechanism. */
+a.interface_sound = true;
+check(a.bus == "ui", "interface_sound=true -> ui bus'i");
+check(a.interface_sound == true, "interface_sound geri okunuyor");
+a.bus = "ambience";
+check(a.interface_sound == false, "ambience'a tasinan ses artik arayuz DEGIL");
+a.bus = "ui";
+check(a.interface_sound == true, "ui'ya tasinan ses arayuz SAYILIYOR");
+/* An unknown bus must leave the sound where it was, for the same reason the
+setter refuses one: a typo must not make a sound inaudible. */
+a.bus = "yok_boyle_bir_bus";
+check(a.bus == "ui", "bilinmeyen bus atamasi sesi YERINDE birakiyor");
+tga_engine_shutdown();
+
+section("REFERANS SAHNELERI");
+sound_bus_reset();
+render("ref", "world");
+sound_bus_reset();
+render("amb_ref", "ambience");
+sound_bus_reset();
+render("muzik_ref", "music");
+sound_bus_reset();
+render("ui_ref", "ui");
+sound_bus_reset();
+render("voice_ref", "voice");
+
+section("HIYERARSI -- diegetic world VE ambience'in ebeveyni");
+/* The tree, measured. Halving diegetic must halve both of its children and
+leave music alone; nothing else about the scene changes. */
+sound_bus_reset();
+sound_set_bus_volume("diegetic", 50.0);
+render("dgt50_world", "world");
+sound_bus_reset();
+sound_set_bus_volume("diegetic", 50.0);
+render("dgt50_amb", "ambience");
+sound_bus_reset();
+sound_set_bus_volume("diegetic", 50.0);
+render("dgt50_muzik", "music");
+/* VOICE IS A CHILD TOO (user's call, 2026-10-09): underwater and behind a wall
+speech does not get through in real life either, so voice chat is filtered like
+everything else in the world. It keeps its own duck knob by being a SIBLING of
+world rather than by living outside the filter. */
+sound_bus_reset();
+sound_set_bus_volume("diegetic", 50.0);
+render("dgt50_voice", "voice");
+
+section("IKI KAZANC CARPILIYOR");
+/* 50 x 50 must be 25, not 50. If the two gains were one value the second
+write would overwrite the first and this reads 0.5 instead of 0.25. */
+sound_bus_reset();
+sound_set_bus_volume("world", 50.0);
+sound_set_bus_duck("world", 50.0);
+render("carpim", "world");
+
+section("VOICE KENDI DUCK'INI KORUYOR -- world ile ayni ebeveyn, ayri knob");
+/* The reason voice is a sibling and not world itself: sleep ducks the two by
+different amounts, and a duck on world must not move voice. */
+sound_bus_reset();
+sound_set_bus_duck("world", 0.0);
+render("voice_world_duck0", "voice");
+
+section("DUCK BASKA BUS'A SIZMIYOR");
+/* The sleep case in one scene: the world is ducked to silence and the
+interface must be untouched. */
+sound_bus_reset();
+sound_set_bus_duck("world", 0.0);
+render("ui_duck0", "ui");
+
+section("ORTAM FILTRESI -- ambience ARTIK dahil, muzik ve arayuz muaf");
+/* THE REGRESSION GUARD FOR MOVING THE DSP. The filter used to live on the
+world group; it now lives on diegetic, so world must still be muffled AND
+ambience must newly be muffled. If someone moves it back, the ambience case
+fails and says so. */
+sound_bus_reset();
+render("ortam_world", "world", 350.0);
+sound_bus_reset();
+render("ortam_amb", "ambience", 350.0);
+sound_bus_reset();
+render("ortam_voice", "voice", 350.0);
+sound_bus_reset();
+render("ortam_muzik", "music", 350.0);
+sound_bus_reset();
+render("ortam_ui", "ui", 350.0);
+
+section("DUCK RAMPASI -- adim degil, suzuluyor");
+/* A duck that snaps is a click, and the whole point of putting the ramp in the
+engine is that no caller has to write the fade loop (night.nvgt writes one by
+hand, 1 dB per 300 ms). Driven mid-render the same way 30_dinleyici_ortami
+drives the medium. */
+sound_bus_reset();
+check(tga_engine_init_offline("out/33_rampa.wav"), "NRT init rampa");
+sound_environment_set_listener_medium(0.0, 0.5);
+tga_set_listener(0, 0, 0, 0);
+sound r;
+r.load(TON);
+r.volume = 0.0;
+r.bus = "world";
+r.play();
+tga_render(300);
+sound_set_bus_duck("world", 20.0, 400.0);
+check_near(sound_get_bus_duck("world"), 20.0, 0.01, "rampa HEDEFI hemen yaziliyor");
+check(sound_get_bus_duck_now("world") > 90.0, "rampa daha BASLAMADI, simdiki deger yuksek");
+tga_render(900);
+println("   rampadan 900 ms sonra simdiki duck " + round(sound_get_bus_duck_now("world"),2));
+check_near(sound_get_bus_duck_now("world"), 20.0, 0.5, "rampa hedefe OTURDU");
+tga_engine_shutdown();
+
+section("ANINDA DUCK (ms=0) RAMPA DEGIL");
+/* The default has to be instant, because most callers want a state change and
+not an effect - and a caller who wants the fade asks for it by passing ms. */
+sound_bus_reset();
+check(tga_engine_init_offline("out/33_aninda.wav"), "NRT init aninda");
+sound_set_bus_duck("world", 30.0);
+check_near(sound_get_bus_duck_now("world"), 30.0, 0.01, "ms verilmeyince ANINDA");
+tga_engine_shutdown();
+
+section("JENERASYON -- kapanip acilinca bus'lar geri geliyor");
+/* FMOD releases the groups with the system, so after a shutdown every group
+pointer dangles. Handing a stale one to the next engine's channels would be
+worse than rebuilding, and this is the check that the rebuild happens: the
+scene renders at all, and a gain set before the engine existed is applied once
+it does. */
+sound_bus_reset();
+sound_set_bus_volume("diegetic", 50.0);
+check_near(sound_get_bus_volume("diegetic"), 50.0, 0.01, "motor YOKKEN volume saklaniyor");
+render("jenerasyon", "world");
+sound_bus_reset();
+
+println("   out/33_*.wav uretildi (python seviyeleri okuyor)");
+ozet();
+}

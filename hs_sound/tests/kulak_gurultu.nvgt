@@ -1,0 +1,98 @@
+#pragma namespace sound upcoming
+#pragma plugin hs_sound
+#pragma console
+
+/* LISTENING TEST with broadband material -- does the seam sound like the real
+artefact?
+
+Offline measurement said no. With pink-ish noise as the survivor, the block
+peak/RMS detector - the one that found the real burst instantly in the user's
+own recording - saw nothing at the stop event: ref, dis1 and dis400 produced
+statistics that were copies of each other, and the worst block in all three sat
+at 181 ms, long before the event, which is just the loudest part of the noise.
+
+But offline measurement has already been wrong in this session, repeatedly, and
+the user's ears have not been. The measurement says the seam is below the
+material's own variation; whether it is below HEARING is a different question
+and only one instrument can answer it.
+
+So each event is isolated with silence around it, and the survivor is left
+playing alone before and after. If a click belongs to an event, it lands in the
+gap that event owns and nowhere else.
+
+512 real channels throughout: virtualisation was already eliminated as a cause
+on the device (the pop survived SANAL 0), and leaving it in would add a second
+variable to a test meant to isolate one.
+
+Filler levels are set so the survivor stays clearly on top. 400 equal sources
+sum to 10*log10(400) = +26 dB over one of them, which is the mistake that made
+an earlier probe's marker appear to drift to the centre: filler at -46 dB
+produced a wash at exactly the marker's own level. At -56 dB the in-range wash
+lands at -30 dB and the survivor at -12 dB stays 18 dB clear of it. */
+
+const int ADET=400;
+
+sound@ isaret;
+
+void bekle(int ms)
+{
+int gecen=0;
+while(gecen<ms) { tga_update(); wait(20); gecen+=20; }
+}
+
+void sahne(string ad, int adet, double mesafe, double seviye)
+{
+println("");
+println(ad);
+sound@[] s(adet);
+for(int i=0;i<adet;i++)
+{
+@s[i]=sound();
+s[i].load("audio/gurultu_st_48k_10s.wav");
+s[i].volume=seviye;
+double a=6.2831853*i/(adet>0?adet:1);
+s[i].set_position(mesafe*sin(a), mesafe*cos(a), 0);
+}
+println("   kaynaklar giriyor...");
+for(int i=0;i<adet;i++) s[i].play();
+bekle(1200);
+println("   >> SIMDI DURUYORLAR -- tiki burada dinle <<");
+for(int i=0;i<adet;i++) s[i].stop();
+bekle(1800);
+println("   (isaret yine yalniz)");
+bekle(800);
+}
+
+void main()
+{
+tga_set_software_channels(512);
+if(!tga_engine_init()) { println("motor kurulamadi"); return; }
+tga_set_listener(0,0,0,0);
+
+@isaret=sound();
+if(!isaret.load("audio/gurultu_st_48k_10s.wav")) { println("gurultu dosyasi yuklenemedi"); return; }
+isaret.volume=-12.0;
+isaret.set_position(20,0,0);
+isaret.play();
+
+println("");
+println("1) SADECE isaret, sagda, genis bantli -- referans");
+bekle(2500);
+
+sahne("2) BIR kaynak MENZIL DISINDA duruyor", 1, 300.0, -56.0);
+sahne("3) 400 kaynak MENZIL DISINDA duruyor", ADET, 300.0, -56.0);
+sahne("4) BIR kaynak MENZIL ICINDE duruyor", 1, 20.0, -56.0);
+sahne("5) 400 kaynak MENZIL ICINDE duruyor", ADET, 20.0, -56.0);
+
+println("");
+println("6) SADECE isaret tekrar -- 1 ile ayni olmali");
+bekle(2500);
+
+println("");
+println("   kismi blok "+tga_kismi_sayi()+"   pass-through "+tga_passthrough_count()
+  +"   atlanan "+tga_skipped());
+isaret.close();
+tga_update();
+tga_engine_shutdown();
+println("bitti");
+}

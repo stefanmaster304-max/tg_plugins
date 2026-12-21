@@ -1,0 +1,78 @@
+#pragma namespace sound upcoming
+#pragma plugin hs_sound
+#pragma console
+
+/* LISTENING TEST for pause and resume, before any fade is added.
+
+Measured: FMOD_Channel_SetPaused applies no ramp whatsoever. Both edges are
+single-sample cuts at full amplitude -
+
+    pause   14335: 6271 -> 14336: 0        step -6271
+    resume  28671:    0 -> 28672: 6366     step +6366
+
+against a legitimate per-sample change of 376 for this signal, so roughly 17x
+on each edge. That is the same shape of defect as the original abrupt stop,
+which measured 0.4754 against a legitimate 0.0484 and which the user heard as
+a pop every single time.
+
+The good news from the same measurement: pause does NOT disturb other sources.
+Both 1 and 400 paused sources left a surviving source bit-identical, so
+SetPaused does not carry the SetDelay defect - and SetDelay is why pause was
+measured instead of assumed clean.
+
+Two conditions, because they answer different questions:
+
+  LOUD and CLOSE - the worst case, and what the clicks sound like at all.
+  FAR, at the edge of the audible range - the game's actual case, since msound
+  pauses a source when msound_audible turns false, which happens out at the
+  boundary where attenuation has already taken the level down. If the click is
+  inaudible there, the defect is real but rarely reached; if it is audible, it
+  fires on every boundary crossing in the game. */
+
+sound@ s;
+
+void bekle(int ms)
+{
+int gecen=0;
+while(gecen<ms) { tga_update(); wait(20); gecen+=20; }
+}
+
+void tur(string ad, double mesafe, double seviye, int kez)
+{
+println("");
+println(ad);
+@s=sound();
+if(!s.load("audio/tone440_st_48k_10s.wav")) { println("ton yuklenemedi"); return; }
+s.volume=seviye;
+s.set_position(mesafe,0,0);
+s.play();
+bekle(1200);
+for(int i=0;i<kez;i++)
+{
+println("   >> DURAKLAT <<");
+s.pause();
+bekle(900);
+println("   >> DEVAM <<");
+s.resume();
+bekle(900);
+}
+s.close();
+tga_update();
+}
+
+void main()
+{
+tga_set_software_channels(512);
+if(!tga_engine_init()) { println("motor kurulamadi"); return; }
+tga_set_listener(0,0,0,0);
+
+tur("A) YAKIN ve GUR -- en kotu durum, tiklar burada belli olmali", 10.0, -10.0, 3);
+wait(800);
+/* 200 units of 220: inside the audible range but far out, where the game
+actually pauses things. */
+tur("B) MENZIL KENARINDA -- oyunun gercek durumu", 200.0, -10.0, 3);
+
+println("");
+tga_engine_shutdown();
+println("bitti");
+}

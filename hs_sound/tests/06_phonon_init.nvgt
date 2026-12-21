@@ -1,0 +1,43 @@
+#pragma namespace sound upcoming
+#pragma plugin hs_sound
+#pragma console
+#include "_harness.nvgt"
+
+void main()
+{
+section("motor ve phonon birlikte kuruluyor");
+check(tga_engine_init_offline("out/06_bos.wav"), "NRT init");
+check(tga_phonon_ready(), "phonon motor init ile birlikte hazir");
+
+/* Bu iki esitlik motorun en temel degismezi. Her Steam Audio efekti bu kare
+boyu ve bu ornekleme hiziyla kuruluyor; biri motorun gerceginden saparsa her
+efekt yanlis uzunluk ya da yanlis hiz icin kurulmus olur ve bu sessizce
+yanlis ses uretir, hata vermez. */
+check(tga_phonon_frame_size()==tga_block_size(), "kare boyu motorun blok boyuna esit ("+tga_phonon_frame_size()+")");
+check(tga_phonon_sample_rate()==tga_sample_rate(), "phonon ornekleme hizi motorun hiziyla ayni ("+tga_phonon_sample_rate()+")");
+
+section("ornekleme hizi uyusmazligi -- Review Focus 3");
+/* Dosya 44100, motor 48000. FMOD yeniden ornekler; efektler motor hizinda
+kurulu oldugu icin bu uyusmazlik DSP'ye hic ulasmamali. */
+sound@ s=sound();
+check(s.load("audio/tone440_st_44k.wav"), "44.1 kHz dosya yuklendi");
+check(s.play(), "caliyor");
+tga_render(200);
+check(s.playing, "farkli hizli dosya render edildi");
+check(tga_phonon_sample_rate()==tga_sample_rate(), "44.1k dosya phonon hizini degistirmedi");
+s.close();
+
+section("kapatma");
+tga_engine_shutdown();
+check(!tga_phonon_ready(), "kapatma sonrasi phonon hazir degil");
+check(tga_phonon_frame_size()==0, "kapatma sonrasi kare boyu sifirlandi");
+
+section("tekrar kurulabiliyor");
+/* Kapatip yeniden kurmak phonon'u da yeniden kurmali; aksi halde ikinci
+oturum HRTF'siz calisirdi ve bu yalnizca kulakla fark edilirdi. */
+check(tga_engine_init_offline("out/06_bos2.wav"), "ikinci NRT init");
+check(tga_phonon_ready(), "phonon yeniden hazir");
+tga_engine_shutdown();
+
+ozet();
+}

@@ -1,0 +1,93 @@
+#pragma namespace sound upcoming
+#pragma plugin hs_sound
+#pragma console
+#include "_harness.nvgt"
+
+/* DOES THIS ENGINE REPRODUCE legacy_sound's DISTANCE CURVE, VALUE BY VALUE?
+ *
+ * The user's goal is legacy's feel - what BASS gave - and his objection to
+ * being told "it already matches" is fair: an assertion is not a measurement.
+ * So the two laws are compared number by number here.
+ *
+ * NEITHER ENGINE USES ITS LIBRARY'S 3D MODEL, which is what makes the
+ * comparison meaningful at all. legacy makes no BASS 3D calls and multiplies
+ * the gain into the buffer itself (legacy_sound/sound.cpp:169-191); king
+ * clears FMOD_3D and sets FMOD_2D (king_sound.h:1030,1124); this engine hands
+ * its own gain to iplDirectEffect. So "BASS's feel" is not a property of BASS,
+ * it is legacy's hand-written law - and a hand-written law transfers.
+ *
+ * legacy (sound.cpp:173):
+ *     volume = 1 - floorf(sqrt(x^2+y^2+z^2)) / (125 / volume_step)
+ *     gain   = 10^((volume*100 - 100)/20)        , 0 once volume <= 0
+ * which is -0.8 dB per unit at volume_step 1, silent at 125.
+ *
+ * ONE REAL DIFFERENCE, and it is the reason this test exists rather than a
+ * comment: legacy FLOORS the distance before dividing, so its gain descends in
+ * integer steps of 0.8 dB. This engine is continuous. The envelope is the
+ * same; the granularity is not. Whether to match it is the user's call, so the
+ * test reports both and asserts only what is settled - that the continuous
+ * curve passes through legacy's values at integer distances, which is where
+ * the two can agree at all. */
+
+double legacy_kazanc(double d, double adim)
+{
+double md = 125.0 / adim;
+double v = 1.0 - double(int(d)) / md;   /* floorf, legacy gibi */
+if (v <= 0.0) return 0.0;
+if (v > 1.0) v = 1.0;
+return pow(10.0, (v * 100.0 - 100.0) / 20.0);
+}
+
+void main()
+{
+check(tga_engine_init_offline("out/18_legacy.wav"), "NRT init");
+tga_set_listener(0,0,0,0);
+check_near(tga_get_max_distance(), 125.0, 0.001, "menzil 125 -- legacy ile ayni");
+
+section("TAM SAYI mesafelerde legacy ile birebir");
+/* Integer distances are where a floored law and a continuous one can agree.
+Between them legacy holds its last step while this engine keeps descending,
+which is the granularity difference and not a disagreement about the curve. */
+int[] mesafeler = {0, 1, 2, 5, 10, 20, 25, 40, 50, 75, 100, 124};
+for (uint i = 0; i < mesafeler.length(); i++)
+{
+double d = mesafeler[i];
+double bizim = tga_distance_attenuation(0, d, 0);
+double onlarin = legacy_kazanc(d, 1.0);
+check_near(bizim, onlarin, 0.0005,
+  "mesafe " + int(d) + ": bizim " + bizim + " / legacy " + onlarin);
+}
+
+section("menzil disinda ikisi de TAM sessiz");
+check(tga_distance_attenuation(0, 125, 0) == 0.0, "125 te sifir");
+check_near(legacy_kazanc(125, 1.0), 0.0, 0.0000001, "legacy de 125 te sifir");
+check(tga_distance_attenuation(0, 200, 0) == 0.0, "200 de sifir");
+
+section("ARA mesafelerde fark: legacy basamakli, bizim surekli");
+/* Reported, not asserted: this is the one genuine difference and the choice
+belongs to the user. At 10.5 units legacy still holds its value for 10 while
+this engine has already moved on. */
+double[] ara = {10.5, 20.5, 50.5};
+for (uint i = 0; i < ara.length(); i++)
+{
+double d = ara[i];
+println("   " + d + ": bizim " + tga_distance_attenuation(0, d, 0)
+  + "  legacy " + legacy_kazanc(d, 1.0) + " (10 un degerini tutuyor)");
+}
+
+section("BGT nin belgelenen yasasi ayri bir sayi");
+/* NVGT's legacy sound_pool documentation states volume_step as "the sound's
+final volume is subtracted by this number multiplied by the distance", which
+is -1 dB per unit and therefore silence at 100 - not 125. legacy_sound's C++
+is 20 percent gentler than its own documentation, so "BGT's feel" and "BASS's
+feel" are two different targets and the engine can be set to either. */
+tga_set_max_distance(100.0);
+check_near(tga_distance_attenuation(0, 10, 0), pow(10.0, -10.0/20.0), 0.001,
+  "menzil 100 -> birim basina tam 1 dB (belgelenen BGT yasasi)");
+tga_set_max_distance(125.0);
+check_near(tga_distance_attenuation(0, 10, 0), pow(10.0, -8.0/20.0), 0.001,
+  "menzil 125 -> birim basina 0.8 dB (legacy_sound)");
+
+tga_engine_shutdown();
+ozet();
+}

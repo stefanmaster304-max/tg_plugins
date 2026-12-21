@@ -1,0 +1,179 @@
+#pragma namespace sound upcomming
+#pragma plugin hs_sound
+#pragma console
+#include "_harness.nvgt"
+
+/* STREAMING, and why load() needed it.
+ *
+ * MEASURED on the game's own encrypted pack before any of this existed:
+ *
+ *     bearhit.ogg            2.6 KB      685 us
+ *     flameburst...hit1     19.3 KB     3753 us
+ *     birds3.ogg             5.6 MB   806563 us     <- 0.8 SECONDS
+ *     300 different files                18413 ms   <- a map transition
+ *
+ * Every sound was decoded in full: load_pack called FMOD_System_CreateSound
+ * with no FMOD_CREATESTREAM anywhere and stream() was a stub that called
+ * load(). The cost is the DECODE - tga_sifre_coz is a per-byte XOR loop worth
+ * a few milliseconds for 5.6 MB, while 5.6 MB of ogg expands to roughly 56 MB
+ * of PCM.
+ *
+ * THE SHAPE CAME FROM legacy_sound, which the user pointed at: it never loads
+ * at all. sound.cpp:563 creates every packed sound with
+ * BASS_StreamCreateFileUser and a set of file procedures that read and decrypt
+ * THE REQUESTED RANGE. FMOD's equivalent is fileuseropen/close/read/seek.
+ *
+ * A FIRST ATTEMPT USED FMOD_OPENMEMORY | FMOD_CREATESTREAM and that is the
+ * regression this file exists for. It removed the decode (806 ms -> 14 ms) but
+ * kept a copy of the whole decrypted file per instance: one stream played,
+ * forty SEGFAULTED. With callbacks nothing of ours has to stay alive, because
+ * the source is owned by FMOD's handle - which matters here, since a sound can
+ * outlive its tga_sound through g_tga_pending.
+ *
+ * THE THRESHOLD IS 64 KB and the corpus is why: of 3124 files, the 500 above
+ * 64 KB hold 87% of the bytes, and the 2624 below average 21 KB. So the
+ * threshold streams the sixth of the files that carry almost all of the decode
+ * and leaves the rest as samples, which cost nothing on the mixer thread.
+ * Measured both ways: 40 simultaneous samples render 1000 ms in 94 ms of wall
+ * clock, 40 streams in 187 ms - twice the mixer cost, still a fifth of real
+ * time. */
+
+const string KLASOR = "audio/paket";
+/* SIFRELI FIXTURE: bu klasordeki dosyalar ANAHTAR ile sifreli (16_paket ile
+ayni kaynak). Bos anahtarla acmak sifre cozmeyi atliyor ve FMOD sifreli
+baytlari aliyor -- bu dosyanin ilk surumu tam oradan her yuklemede dustu. */
+const string ANAHTAR = "tga-test-key-1234";
+const string BUYUK = "gurultu_st_48k_10s.wav";
+
+void main()
+{
+section("ESIK API");
+check_near(sound_get_stream_threshold(), 65536.0, 0.5, "varsayilan 64 KB");
+sound_set_stream_threshold(1024);
+check_near(sound_get_stream_threshold(), 1024.0, 0.5, "yazilabiliyor");
+sound_set_stream_threshold(0);
+check(sound_get_stream_threshold() == 0, "0 = hic akitma");
+sound_set_stream_threshold(-5);
+check(sound_get_stream_threshold() == 0, "negatif de 0");
+sound_set_stream_threshold(65536);
+
+check(tga_engine_init_offline("out/31_akis.wav"), "NRT init");
+king_virtual_pack pf;
+check(pf.open(KLASOR, ANAHTAR), "klasor paketi acildi");
+set_default_pack(pf);
+
+section("ESIK KARAR VERIYOR");
+/* The fixture is about 1.9 MB, so it is above the default and below a
+threshold set past it - the same file lands on both paths. */
+tga_reset_stream_counts();
+sound_set_stream_threshold(65536);
+{
+	sound s;
+	check(s.load(BUYUK), "esigin USTUNDE yuklendi");
+	s.close();
+}
+check(tga_stream_count() == 1, "esigin ustu AKIS oldu (akis=" + tga_stream_count() + ")");
+check(tga_sample_count() == 0, "ornek sayaci artmadi");
+
+tga_reset_stream_counts();
+sound_set_stream_threshold(0);
+{
+	sound s;
+	check(s.load(BUYUK), "esik 0 ile yuklendi");
+	s.close();
+}
+check(tga_sample_count() == 1, "esik 0 -> ORNEK (ornek=" + tga_sample_count() + ")");
+check(tga_stream_count() == 0, "akis sayaci artmadi");
+
+section("stream() ESIGE BAKMIYOR");
+/* The caller knows this is music or ambience; the threshold is for load(). */
+tga_reset_stream_counts();
+sound_set_stream_threshold(0);
+{
+	sound s;
+	check(s.stream(BUYUK), "esik 0 iken stream() yine akitiyor");
+	s.close();
+}
+check(tga_stream_count() == 1, "stream() ZORLUYOR (akis=" + tga_stream_count() + ")");
+sound_set_stream_threshold(65536);
+
+section("AKITILAN SES GERCEKTEN CALIYOR");
+/* The first attempt loaded and counted happily and then crashed when the
+mixer touched the buffer, so loading is not the thing to check. */
+{
+	sound s;
+	check(s.stream(BUYUK), "akis yuklendi");
+	s.volume = -6.0;
+	s.play_looped();
+	tga_render(300);
+	check(s.playing, "300 ms render sonrasi hala caliyor");
+	s.close();
+}
+
+section("KIRK ES ZAMANLI AKIS -- cokmeyen surum");
+/* THE REGRESSION. FMOD_OPENMEMORY | FMOD_CREATESTREAM held a copy of the whole
+decrypted file per instance and forty of them segfaulted. One was never enough
+to catch it, so the count is the test. */
+{
+	sound[] havuz(40);
+	int yuklu = 0;
+	for (uint i = 0; i < havuz.length(); i++) {
+		if (havuz[i].stream(BUYUK)) {
+			havuz[i].volume = -30.0;
+			havuz[i].set_position(0, 0, 0, double(i) - 20.0, 5, 0, 0, 1.0, 1.0);
+			havuz[i].play_looped();
+			yuklu++;
+		}
+	}
+	check(yuklu == 40, "kirk akis da yuklendi (" + yuklu + ")");
+	sound_reset_stream_health();
+	tga_render(500);
+	/* ACLIK IZLENIYOR, varsayilmiyor. Mekanizma gercek: bir akisin cozme
+	arabellegi mikser ondan isteyecegi ana kadar dolmazsa FMOD eksik kisma
+	SESSIZLIK basip devam ediyor -- duyulabilir bosluk, yani bu motorun bastan
+	yazilma sebebi olan kusur sinifi. NRT'de akislar update'ten besleniyor
+	(FMOD_INIT_STREAM_FROM_UPDATE), yani burada aclik OLMAMALI; cihazda
+	asenkron iplik var ve orada sayac D tusu dokumunda duruyor. */
+	/* ACLIK SAYACI DENENDI VE ELENDI: FMOD'un starving/percentbuffered
+	alanlari yerel dosya akislarinda kor -- kirk akis, 1 ms tampon, 5.6 MB ogg
+	ve senkron besleme kapali halde bile 0 ve %100 okudu. Hic atesleyemeyen bir
+	gosterge yoktan kotudur. Aclik gercekten olursa onu yakalayan sey takimda
+	zaten var ve KANITLI: besleme asenkronken 22_kazanc_modu 2.61 basamak
+	olctu (sinir 2.0) ve 12 ile 14'un bit-birebirlik kontrolleri dustu.
+	Burada DOGRULANAN sey defterin kendisi. */
+	println("   canli akis " + sound_stream_live());
+	check(sound_stream_live() == 40, "kirk akis defterde (" + sound_stream_live() + ")");
+	int calan = 0;
+	for (uint i = 0; i < havuz.length(); i++) if (havuz[i].playing) calan++;
+	check(calan == 40, "kirkinin kirki da hala caliyor (" + calan + ")");
+	for (uint i = 0; i < havuz.length(); i++) havuz[i].close();
+	check(sound_stream_live() == 0, "kapatilinca defter BOSALIYOR (" + sound_stream_live()
+		+ ") -- olu isaretci kalirsa yoklama birakilmis bellegi okur");
+}
+
+section("AKIS YUKLEMESI DAHA UCUZ");
+/* The whole point. A wav has no decode to skip, so the margin here is only the
+read and the conversion - the ogg numbers in the header are where this shows
+its real size. */
+double ornek_us = 0, akis_us = 0;
+{
+	sound_set_stream_threshold(0);
+	sound w; w.load(BUYUK); w.close();
+	const uint64 t0 = microticks();
+	for (int i = 0; i < 20; i++) { sound s; s.load(BUYUK); s.close(); }
+	ornek_us = double(microticks() - t0) / 20.0;
+}
+{
+	sound_set_stream_threshold(1);
+	sound w; w.load(BUYUK); w.close();
+	const uint64 t0 = microticks();
+	for (int i = 0; i < 20; i++) { sound s; s.load(BUYUK); s.close(); }
+	akis_us = double(microticks() - t0) / 20.0;
+}
+println("   ornek " + round(ornek_us, 1) + " us, akis " + round(akis_us, 1) + " us");
+check(akis_us < ornek_us, "akis yuklemesi ornekten HIZLI");
+sound_set_stream_threshold(65536);
+
+tga_engine_shutdown();
+ozet();
+}

@@ -1,0 +1,93 @@
+#pragma namespace sound upcoming
+#pragma plugin hs_sound
+#pragma console
+#include "_harness.nvgt"
+
+/* TAHSIS MALIYETI -- her play() bir uzamsallastirici kuruyor.
+
+Her konumlu play() bir binaural efekt, bir direct efekt ve uc ses tamponu
+kuruyor. Oyun ipliginde oldugu icin dogruluk hatasi degil, ama bu oyunda ayak
+sesleri ve hayvan sesleri saniyede birkac kez tetikleniyor. Yuz kaynakla kare
+basina maliyet, ileride \"kasiyor\" raporunun hangi katmana yuklenecegini
+belirleyen sey olur -- ve yuz kaynak canliyken bunu atfetmek imkansizdir.
+O yuzden oyun baglanmadan ONCE olculuyor.
+
+Dort soru:
+  A  tek bir kurulum kac mikrosaniye
+  B  oyun hizinda, 20 kaynak x saniyede 2 tetikleme = 40 kurulum/saniye,
+     kare basina ne kadar dusuyor (16.7 ms lik kare butcesinde)
+  C  maliyet SABIT mi kaliyor, yoksa cok kurulumdan sonra buyuyor mu
+     (buyuyorsa bir birikme var)
+  D  en kotu tek kurulum ne kadar -- ortalama iyi olsa bile tek bir sicrama
+     bir kareyi kacirmaya yeter */
+
+const int ADET=20;
+sound@[] sesler(ADET);
+
+void kur()
+{
+for(int i=0;i<ADET;i++)
+{
+@sesler[i]=sound();
+sesler[i].load("audio/tone440_st_48k.wav");
+sesler[i].volume=-20.0;
+sesler[i].set_position(10,0,0);
+}
+}
+
+void main()
+{
+check(tga_engine_init_offline("out/10_alloc.wav"), "NRT init");
+tga_set_listener(0,0,0,0);
+
+section("A) tek kurulum");
+tga_dsp_stats_reset();
+sound@ a=sound();
+a.load("audio/tone440_st_48k.wav");
+a.volume=-20.0;
+a.set_position(10,0,0);
+a.play();
+check(tga_dsp_created()==1, "bir DSP kuruldu");
+println("   ortalama "+tga_dsp_create_us_avg()+" us");
+a.close();
+
+section("B) oyun hizinda, 20 kaynak, 200 tetikleme");
+kur();
+tga_dsp_stats_reset();
+for(int tur=0;tur<10;tur++)
+{
+for(int i=0;i<ADET;i++) sesler[i].play();
+tga_render(50);
+}
+println("   kurulan DSP: "+tga_dsp_created());
+println("   ortalama    : "+tga_dsp_create_us_avg()+" us");
+println("   en kotu     : "+tga_dsp_create_us_max()+" us");
+println("   asama asama en kotu: binaural "+tga_us_binaural()+" us, direct "+tga_us_direct()+" us, fmod "+tga_us_fmod()+" us");
+println("   toplam      : "+tga_dsp_create_us_total()+" us");
+/* 20 kaynak saniyede 2 kez tetiklenirse 40 kurulum/saniye. Kare 16.7 ms,
+yani saniyede 60 kare: kare basina 0.67 kurulum. */
+double kare_basina=tga_dsp_create_us_avg()*40.0/60.0;
+println("   oyun hizinda kare basina tahmin: "+kare_basina+" us ("+(kare_basina/16700.0*100.0)+"% kare butcesi)");
+check(tga_dsp_created()==200, "200 DSP kuruldu");
+double ilk_ortalama=tga_dsp_create_us_avg();
+
+section("C) maliyet sabit mi -- 600 tetikleme daha");
+tga_dsp_stats_reset();
+for(int tur=0;tur<30;tur++)
+{
+for(int i=0;i<ADET;i++) sesler[i].play();
+tga_render(50);
+}
+double son_ortalama=tga_dsp_create_us_avg();
+println("   ilk 200 den sonra ortalama: "+ilk_ortalama+" us");
+println("   sonraki 600 de ortalama   : "+son_ortalama+" us");
+println("   en kotu                    : "+tga_dsp_create_us_max()+" us");
+println("   asama asama en kotu: binaural "+tga_us_binaural()+" us, direct "+tga_us_direct()+" us, fmod "+tga_us_fmod()+" us");
+/* Buyume varsa bir birikme var: her kurulum oncekilerden daha pahaliysa
+bekleyen listede ya da FMOD'un icinde biriken bir sey var demektir. */
+check(son_ortalama < ilk_ortalama*3.0+5.0, "maliyet cok kurulumdan sonra PATLAMIYOR");
+
+for(int i=0;i<ADET;i++) sesler[i].close();
+tga_engine_shutdown();
+ozet();
+}

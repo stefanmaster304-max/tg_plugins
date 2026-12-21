@@ -1,0 +1,85 @@
+#pragma namespace sound upcoming
+#pragma plugin hs_sound
+#pragma console
+
+/* A/B LISTENING TEST for the SetDelay seam, on tonal material.
+
+The user reports the pop on tonal material ("bip") and confirmed it is absent
+on broadband noise. Measurement agrees in both directions, which is the first
+time this session that the ear and the instruments have pointed the same way.
+
+Traced to FMOD_Channel_SetDelay by disabling each part of stop() in turn: with
+the fade points alone the render is bit-identical to one where nothing stopped,
+with SetDelay alone the survivor comes out 32 samples late, and with both it is
+late as well. The fix stops the channel from the drain once the parent clock
+passes the fade's end, so the fade survives and no other channel is touched.
+The offline test is now an exact integer identity and passes for 1 and for 400
+stopping sources.
+
+ESKI and YENI are played back to back here because "is it gone" is a much
+weaker question than "can you hear the difference". Mode 4 restores the
+original fade-plus-SetDelay path; mode 0 is the fix. Nothing else differs
+between the two halves - same material, same levels, same geometry, same
+ordering - so anything audible between them belongs to that one call.
+
+Tonal material on purpose: noise masks the seam, as the user established. The
+stopping sources are out of range and therefore silent, which is both the
+cleanest test and the game's own case, since moving sounds are paused when
+msound_audible turns false. */
+
+const int ADET=400;
+
+void bekle(int ms)
+{
+int gecen=0;
+while(gecen<ms) { tga_update(); wait(20); gecen+=20; }
+}
+
+void tur(string ad, int mod)
+{
+tga_set_software_channels(512);
+tga_set_stop_mod(mod);
+if(!tga_engine_init()) { println("motor kurulamadi"); return; }
+tga_set_listener(0,0,0,0);
+
+println("");
+println(ad+"   (stop modu "+tga_get_stop_mod()+")");
+
+sound@ isaret=sound();
+if(!isaret.load("audio/tone440_st_48k_10s.wav")) { println("ton yuklenemedi"); return; }
+isaret.volume=-16.0;
+isaret.set_position(20,0,0);
+isaret.play();
+println("   isaret sagda, yalniz...");
+bekle(1500);
+
+sound@[] s(ADET);
+for(int i=0;i<ADET;i++)
+{
+@s[i]=sound();
+s[i].load("audio/tone440_st_48k_10s.wav");
+s[i].volume=-56.0;
+s[i].set_position(300.0, 0, 0);
+s[i].play();
+}
+bekle(700);
+
+println("   >> MENZIL DISI 400 KAYNAK SIMDI DURUYOR <<");
+for(int i=0;i<ADET;i++) s[i].stop();
+bekle(2000);
+println("   (isaret yine yalniz)");
+bekle(1200);
+
+isaret.close();
+tga_update();
+tga_engine_shutdown();
+}
+
+void main()
+{
+tur("A) ESKI DAVRANIS -- SetDelay devrede, pit BURADA olmali", 4);
+wait(1200);
+tur("B) YENI DAVRANIS -- SetDelay yok, temiz olmali", 0);
+println("");
+println("bitti");
+}

@@ -1,0 +1,59 @@
+#pragma namespace sound upcoming
+#pragma plugin hs_sound
+#pragma console
+
+/* FAZ 1 KULAK TESTI -- gercek ses kartindan calar.
+Testlerin hepsi cevrimdisi render kullaniyor (WAVWRITER_NRT, ses kartina hic
+dokunmuyor) cunku olcumun deterministik olmasi gerekiyor. Bu betik tam tersi:
+hicbir sey olcmuyor, yalnizca duyulsun diye var. Faz 1'in gercek olcutu bu.
+
+Henuz uzamsallastirma YOK: yon yok, mesafe yok, HRTF yok. Duyulmasi gereken
+sey dumduz stereo calan oyun sesleri ve baslangic/bitiste tik olmamasi. */
+
+void cal(string yol, string ad, double db)
+{
+sound@ s=sound();
+if(!s.load(yol))
+{
+println("YUKLENEMEDI  "+ad+"  ("+yol+")");
+return;
+}
+s.volume=db;
+println("caliyor      "+ad+"  "+s.length+" ms  "+db+" dB");
+s.play();
+/* Uzunluk kadar bekle, uzerine 150 ms pay -- ama en fazla 8 saniye:
+okyanus 32 saniye ve kulak testi icin o kadari gereksiz. */
+int bekle=int(s.length)+150;
+if(bekle>8000) bekle=8000;
+wait(bekle);
+s.close();
+}
+
+void main()
+{
+if(!tga_engine_init())
+{
+println("motor kurulamadi");
+return;
+}
+println("tg_audio kuruldu: "+tga_sample_rate()+" Hz, blok "+tga_block_size());
+println("");
+
+string k="../../../../tg/client/tools/zz_ses/";
+/* SES BASINA KAZANC, olculmus tepelere gore. 0 dB'de olculen tepeler:
+   bear_voice14  0.788   -> yalnizca +1.6 dB yeri var
+   underwaterstep1 0.163 -> +15 dB yeri var
+   ocean1        0.269   -> +11 dB yeri var
+Dosyalarin kendi seviyeleri arasinda ~14 dB fark var ve master'da limiter
+YOK (kasitli, gerekcesi tga_engine.h'de). Bu yuzden tek bir global
+yukseltme ayiyi kirpardi. Her ses tepesi ~0.85'e gelecek sekilde ayri
+ayri kaldirildi. */
+cal(k+"bear_voice14.ogg", "ayi sesi 14", 0.5);
+cal(k+"underwaterstep1.ogg", "su alti adimi", 14.0);
+cal(k+"ocean1.ogg", "okyanus 1", 10.0);
+cal("audio/tone440_st_48k.wav", "440 Hz sentetik ton", 4.5);
+
+println("");
+println("bitti");
+tga_engine_shutdown();
+}

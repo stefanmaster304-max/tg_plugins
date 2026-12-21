@@ -1,0 +1,181 @@
+#pragma namespace sound upcoming
+#pragma plugin hs_sound
+#pragma console
+
+/* YUK KULAK TESTI -- 20 FARKLI gercek oyun sesi, hepsi ayni anda, rastgele
+yonlerde dolasip menzile girip cikiyor.
+
+ONCEKI IKI SURUMUN HATASI:
+  1) Hepsi ayni 440 Hz tonu ayni fazda caliyordu. Ayni frekansta yirmi sinus
+     tutarli toplanir ve yirmi yonden gelen HRTF ortalanip merkeze coker:
+     kullanici hakli olarak TEK ses duydu.
+  2) Kademeli giris koydum, ama istenen sey bu degildi. Gercek oyun boyle
+     davranmiyor -- hayvanlar sirayla gelmiyor, hepsi ayni anda dolasiyor ve
+     sinirin iki tarafina bagimsizca gecip duruyorlar.
+
+Bu surum:
+  * 20 FARKLI oyun sesi, yani birbirinden ayirt edilebilir
+  * hepsi AYNI ANDA, 20 farkli yonden menzile giriyor
+  * sonra her biri RASTGELE bir yone, rastgele hizla dolasiyor; sinira
+    carpinca yon degistirip yeni bir yone sapiyor, yani girip cikmalar
+    surekli ve bagimsiz
+  * biten sesler yeniden baslatiliyor -- kasitli: 20 kaynakli cirpintida
+    uzamsallastiriciyi kaybedip tam olcekte patlayan hata tam o yolda cikti
+
+Rastgelelik tohumlu bir LCG ile: ayni kosu ayni hareketi uretiyor, yani
+\"bu sefer kotu duydum\" diyebilmek icin karsilastirilabilir bir sey oluyor. */
+
+const int ADET=20;
+sound@[] sesler(ADET);
+double[] px(ADET); double[] py(ADET); double[] pz(ADET);
+double[] vx(ADET); double[] vy(ADET); double[] vz(ADET);
+
+uint g_tohum=12345;
+double rast()
+{
+g_tohum=g_tohum*1103515245+12345;
+return ((g_tohum>>16)&32767)/32767.0;
+}
+
+void kur()
+{
+string k="../../../../tg/client/tools/zz_ses/";
+string[] dosyalar={
+k+"bear_voice1.ogg", k+"bear_voice2.ogg", k+"bear_voice5.ogg",
+k+"bear_voice6.ogg", k+"bear_voice7.ogg", k+"bear_voice8.ogg",
+k+"bear_voice9.ogg", k+"bear_voice10.ogg", k+"bear_voice11.ogg",
+k+"bear_voice12.ogg", k+"bear_voice14.ogg", k+"bear_voice15.ogg",
+k+"bear_voice16.ogg", k+"underwaterstep1.ogg", k+"underwaterstep2.ogg",
+k+"underwaterstep3.ogg", k+"ocean1.ogg", k+"ocean2.ogg",
+k+"underwater.ogg", k+"deepocean.ogg"};
+for(int i=0;i<ADET;i++)
+{
+@sesler[i]=sound();
+if(!sesler[i].load(dosyalar[i])) println("  YUKLENEMEDI "+dosyalar[i]);
+sesler[i].volume=-14.0;
+}
+}
+
+/* Hepsini 300 birimde, 20 farkli yonde esit araliklarla dizer. */
+void baslangic_cemberi(double mesafe)
+{
+for(int i=0;i<ADET;i++)
+{
+double a=6.2831853*i/ADET;
+double yuk=0;
+if(i%3==1) yuk=0.4;
+else if(i%3==2) yuk=-0.4;
+px[i]=mesafe*sin(a); py[i]=mesafe*cos(a); pz[i]=mesafe*yuk;
+}
+}
+
+void yerlestir()
+{
+for(int i=0;i<ADET;i++) sesler[i].set_position(px[i],py[i],pz[i]);
+}
+
+void canli_tut()
+{
+for(int i=0;i<ADET;i++) { if(!sesler[i].playing) sesler[i].play(); }
+}
+
+/* Her kaynaga rastgele bir yon ve hiz verir. */
+void yon_ver(int i, double hiz_min, double hiz_max)
+{
+double a=rast()*6.2831853;
+double e=(rast()-0.5)*1.2;
+double h=hiz_min+rast()*(hiz_max-hiz_min);
+vx[i]=h*sin(a); vy[i]=h*cos(a); vz[i]=h*e;
+}
+
+void main()
+{
+if(!tga_engine_init())
+{
+println("motor kurulamadi");
+return;
+}
+tga_set_listener(0,0,0,0);
+println("maksimum mesafe "+tga_get_max_distance()+", referans "+tga_get_rolloff());
+println("");
+
+kur();
+baslangic_cemberi(300.0);
+yerlestir();
+for(int i=0;i<ADET;i++) sesler[i].play();
+
+println("1) 20 kaynak MENZIL DISINDA (300 birim), hepsi caliyor -- 3 saniye");
+println("   hicbir sey duyulmamali");
+for(int adim=0;adim<190;adim++) { canli_tut(); wait(16); }
+
+println("");
+println("2) HEPSI AYNI ANDA menzile giriyor, 20 farkli yonden -- 5 saniye");
+println("   300 -> 10 birim");
+for(int adim=0;adim<310;adim++)
+{
+double t=adim/310.0;
+baslangic_cemberi(300.0-290.0*t);
+yerlestir();
+canli_tut();
+wait(16);
+}
+
+println("");
+println("3) RASTGELE dolasma -- 30 saniye");
+println("   her kaynak kendi yonunde, sinira carpinca yon degistirip sapiyor");
+println("   menzile girip cikmalar surekli ve bagimsiz");
+for(int i=0;i<ADET;i++) yon_ver(i, 1.2, 4.5);
+for(int adim=0;adim<1875;adim++)
+{
+for(int i=0;i<ADET;i++)
+{
+px[i]+=vx[i]; py[i]+=vy[i]; pz[i]+=vz[i];
+double d=sqrt(px[i]*px[i]+py[i]*py[i]+pz[i]*pz[i]);
+/* 380 birimde geri cevir, 4 birimin icine girerse disa it: boylece
+sinirin (220) iki tarafina surekli gecip duruyorlar. */
+if(d>380.0 || d<4.0)
+{
+double o=(d>380.0)? 340.0/d : 8.0/(d+0.001);
+px[i]*=o; py[i]*=o; pz[i]*=o;
+yon_ver(i, 1.2, 4.5);
+if(d>380.0)
+{
+/* Iceri dogru yonlendir, yoksa sinirin disinda takilip kalir. */
+vx[i]=-vx[i]; vy[i]=-vy[i]; vz[i]=-vz[i];
+}
+}
+}
+yerlestir();
+canli_tut();
+wait(16);
+}
+
+println("");
+println("4) hepsi menzilden cikiyor -- 5 saniye, sonunda tam sessizlik");
+for(int adim=0;adim<310;adim++)
+{
+double t=adim/310.0;
+baslangic_cemberi(10.0+290.0*t);
+yerlestir();
+canli_tut();
+wait(16);
+}
+wait(1500);
+
+println("");
+println("5) menzil disinda ac/kapat cirpintisi -- 5 saniye, hicbir sey duyulmamali");
+for(int tur=0;tur<10;tur++)
+{
+for(int i=0;i<ADET;i++)
+{
+if((i+tur)%3==0) sesler[i].play();
+else if((i+tur)%3==1) sesler[i].stop();
+}
+wait(500);
+}
+
+for(int i=0;i<ADET;i++) sesler[i].close();
+println("");
+println("bitti");
+tga_engine_shutdown();
+}

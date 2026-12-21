@@ -1,0 +1,65 @@
+#pragma namespace sound upcoming
+#pragma plugin hs_sound
+#pragma console
+#include "_harness.nvgt"
+
+/* Her durum kendi motor oturumunda render ediliyor, cunku NRT cikisi init
+basina tek dosya yaziyor. Dinleyici orijinde, rotasyon 0 -- yani +y ileri,
++x sag. Dogrulamayi yon_kontrol.py yapiyor: stereo dosyayi yalnizca python
+geri okuyabilir. */
+
+void render_kaynak(string cikti, string dosya, double x, double y, double z)
+{
+tga_engine_init_offline(cikti);
+tga_set_listener(0,0,0,0);
+sound@ s=sound();
+if(!s.load(dosya))
+{
+println("YUKLENEMEDI "+dosya);
+tga_engine_shutdown();
+return;
+}
+/* -6 dB: kaynak dosya 0.5 genlikte ve HRTF yone gore ~2 kata kadar kazanc
+verebilir, yani 0 dB'de bile tepe 1.0'a dayaniyor. Olcumde tepe 1.0000
+cikmisti, yani kirpilmisti ve kirpma dB farkini SIKISTIRIR -- o halde olculen
+sey motor degil kirpmaydi. Bu, bu projede tekrar eden hata sinifi: olcumun
+kendisi olculen seyi bozuyor. */
+s.volume=-6.0;
+tga_passthrough_reset();
+s.set_position(x,y,z);
+s.play();
+tga_render(400);
+s.close();
+/* Konumlu bir ses GECIRME dalina hic dusmemeli: duserse yonsuz caliyor
+demektir ve bu sessizce olur. Mono hatasinda tam bu yasandi. */
+if(tga_passthrough_count()!=0) println("  UYARI gecirme blogu: "+tga_passthrough_count());
+tga_engine_shutdown();
+}
+
+void main()
+{
+section("sag taraftaki kaynak");
+render_kaynak("out/07_sag.wav","audio/tone440_st_48k_10s.wav", 10,0,0);
+check(true, "sag render tamamlandi");
+
+section("sol taraftaki kaynak");
+render_kaynak("out/07_sol.wav","audio/tone440_st_48k_10s.wav", -10,0,0);
+check(true, "sol render tamamlandi");
+
+section("tam onde kaynak");
+render_kaynak("out/07_on.wav","audio/tone440_st_48k_10s.wav", 0,10,0);
+check(true, "on render tamamlandi");
+
+section("dinleyicinin tam ustunde kaynak -- Review Focus 1");
+/* Mesafe 0, yon vektoru dejenere. NaN uretilmemeli. */
+render_kaynak("out/07_ustte.wav","audio/tone440_st_48k_10s.wav", 0,0,0);
+check(true, "mesafe 0 render tamamlandi, cokme yok");
+
+section("mono kaynak -- Review Focus 2");
+/* Zincir mono'ya downmix yapiyor; zaten mono gelen dosya bunu bozmamali. */
+render_kaynak("out/07_mono.wav","audio/tone440_mono_48k.wav", 10,0,0);
+check(true, "mono render tamamlandi");
+check(tga_passthrough_count()==0, "mono kaynak gecirme dalina dusmedi");
+
+ozet();
+}

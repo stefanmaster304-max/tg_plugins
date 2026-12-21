@@ -1,0 +1,132 @@
+#pragma namespace sound upcoming
+#pragma plugin hs_sound
+#pragma console
+#include "_harness.nvgt"
+
+/* THE PENDING LIST HAS A CEILING, and this is the test that it holds.
+ *
+ * The time budget gives the drain a throughput - budget divided by the cost of
+ * one release, measured at about twelve sounds per frame - and a game that
+ * closes sounds faster than that for long enough grows the list by the
+ * difference every frame. Measured, one drain per frame as the game does it:
+ *
+ *     closes/frame   pending list over 600 frames
+ *          10        20 20 20 0 16 10        plateau
+ *          20        708 1498 2336 3210 ...  growing
+ *          50        6906 15330 22022 ...    grew until memory ran out
+ *
+ * That last row is not a figure of speech. Every pending entry holds its
+ * sound's memory, the test sound there was 1.9 MB, and 22,000 entries is about
+ * 42 GB: the machine locked up. So the ceiling exists, and above it the drain
+ * drops the budget, the release limit and the scan bound and sheds everything
+ * that is ready in one call.
+ *
+ * THIS TEST IS DELIBERATELY SMALL about memory, because the measurement that
+ * motivated it was not. The sound is the 96 KB mono tone rather than the 1.9 MB
+ * ten-second stereo one, the ceiling is lowered so the valve engages early, and
+ * there is an absolute brake that fails the test rather than letting the list
+ * run: a test for a memory guard must not be able to exhaust memory proving it.
+ */
+
+const string SES = "audio/tone440_mono_48k.wav";
+const int TAVAN = 64;
+const int HIZ = 50;          /* well above the ~12/frame throughput */
+const int KARE = 300;
+const int FREN = 4000;       /* absolute brake: 4000 x 96 KB = 384 MB */
+
+void main()
+{
+check(tga_engine_init_offline("out/21_valf.wav"), "NRT init");
+tga_set_listener(0,0,0,0);
+
+section("tavan ayarlanabiliyor");
+tga_set_pending_ceiling(TAVAN);
+/* THE BUDGET IS STARVED, which is how the valve gets exercised without a
+large allocation. Throughput is the budget divided by the cost of one release,
+so a minimal budget drops it to a release or two per call - the same overload
+the 1.9 MB sound produced at fifty closes a frame, reached by making the drain
+slow instead of making the list heavy. At the default 2 ms this test measured
+a pending list of 0 at every sample: a 96 KB sound releases fast enough that
+fifty closes fit in one call, so there was nothing for the valve to catch. */
+tga_set_drain_budget(50);
+tga_drain_stats_reset();
+check(tga_get_pending_ceiling() == TAVAN, "tavan " + TAVAN + " olarak okunuyor");
+check(tga_get_drain_budget() == 50, "butce en kucuge cekildi (valfi tetiklemek icin)");
+
+section("sira tavanin ustunde tutulmuyor");
+sound@[] canli(HIZ);
+for (int i = 0; i < HIZ; i++) @canli[i] = null;
+
+int en_yuksek = 0;
+int frene_bastik = 0;
+int[] ornekler;
+for (int k = 0; k < KARE; k++)
+{
+for (int i = 0; i < HIZ; i++)
+{
+if (canli[i] !is null) canli[i].close();
+@canli[i] = sound();
+canli[i].load(SES);
+canli[i].volume = -60.0;
+canli[i].set_position(20, 0, 0);
+canli[i].play();
+}
+/* ONE block, so ONE drain call - the same budget a game frame gets. */
+tga_render(1);
+/* THE PEAK IS READ FROM THE ENGINE, not from here. The list grows with
+every close and is cut back by the drain, so it peaks INSIDE the frame and a
+sample taken after tga_render only ever sees the trough - which is why every
+sample below reads near zero even while the valve is doing real work. */
+int simdi = int(tga_pending_max());
+if (simdi > en_yuksek) en_yuksek = simdi;
+if (simdi > FREN) { frene_bastik = simdi; break; }
+if ((k + 1) % 60 == 0) ornekler.insert_last(simdi);
+}
+string s = "";
+for (uint i = 0; i < ornekler.length(); i++) s += " " + ornekler[i];
+println("   " + HIZ + " kapanma/kare, tavan " + TAVAN + ":" + s);
+println("   en yuksek sira " + en_yuksek);
+
+println("   valf " + tga_valf_sayisi() + " kez devreye girdi");
+/* WITHOUT THIS the ceiling assertion below passes on a valve that never ran:
+an unguarded engine and a perfectly guarded one both leave a short list. */
+check(tga_valf_sayisi() > 0, "valf gercekten devreye girdi");
+check(frene_bastik == 0, "mutlak frene basilmadi (sira " + FREN + " asmadi)");
+/* One frame's closes can land after the last drain, so the ceiling is a
+floor-of-work line rather than a hard cap on the observed size. Anything
+beyond ceiling + one frame means the valve did not engage. */
+check(en_yuksek <= TAVAN + HIZ + 1,
+  "sira tavan+bir kare icinde kaldi (" + en_yuksek + " <= " + (TAVAN + HIZ + 1) + ")");
+
+section("baski kalkinca yine tamamen bosaliyor");
+for (int i = 0; i < HIZ; i++) if (canli[i] !is null) canli[i].close();
+int kare = 0;
+while ((tga_live_now() > 0 || tga_pending_size() > 0) && kare < 3000)
+{
+tga_render(10);
+kare++;
+}
+println("   bosalma " + kare + " kare, kalan canli " + tga_live_now()
+  + " bekleyen " + tga_pending_size());
+check(tga_pending_size() == 0, "valf devredeyken buyuyen sira da tam bosaliyor");
+check(tga_live_now() == 0, "canli DSP kalmadi");
+
+section("valf ses kacirmiyor ve iki kez birakmiyor");
+tga_engine_shutdown();
+check(tga_live_at_shutdown() == 0, "kapanista canli kalmadi");
+/* READ AFTER SHUTDOWN, on purpose. The valve changes how MUCH a call
+releases, never WHAT counts as finished, so every DSP created must be released
+exactly once - a valve that freed an entry twice, or skipped one during its
+sweep from the head, shows up here as a mismatch.
+
+But tga_dsp_released counts FMOD's release callback rather than our release
+call, and that callback needs one more system update to fire. Read before
+shutdown, this was short by exactly one frame's worth of sounds - 15000
+created against 14950 released - which is the counter lagging, not a leak.
+Shutdown forces the update. */
+println("   DSP uretilen " + tga_dsp_created() + " birakilan " + tga_dsp_released());
+check(tga_dsp_created() == tga_dsp_released(),
+  "uretilen ve birakilan DSP sayisi esit");
+
+ozet();
+}

@@ -1,0 +1,11 @@
+#pragma namespace sound upcoming
+#pragma plugin hs_sound
+#pragma console
+#include "_harness.nvgt"
+
+void main()
+{
+section("plugin loads");
+check(hs_sound_version()=="HS Sound 0.2", "tg_audio_version() dogru surumu donuyor");
+ozet();
+}

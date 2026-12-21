@@ -1,4 +1,4 @@
-# tg_audio ve map_system -- Windows (x64)
+# HS Sound (hs_sound) ve map_system -- Windows (x64)
 #
 # NEDEN BU IS VAR: Windows eklentileri bugune kadar YEREL derleniyordu
 # (D:\nvgt + MSVC), yani bu platform CI'da hic yoktu. 2026-10-25'te gelistirme
@@ -14,7 +14,7 @@
 #      scons` + `scons`), tek fark orada `no_upx=0` var -- o NVGT'nin exe'sini
 #      sikistirmak icin, eklentiyle ilgisi yok.
 #   2. ONEK YOK: POSIX'te SCons "lib" onekini ekliyor ve iki ad birden
-#      deneniyordu; Windows'ta cikti dogrudan tg_audio.dll.
+#      deneniyordu; Windows'ta cikti dogrudan hs_sound.dll.
 #   3. CIKTI release/lib (PLUGIN_DEST_DIR varsayilani), Android'deki
 #      release/lib_android ayrimi burada yok.
 #
@@ -95,7 +95,7 @@ jobs:
       - name: eklentileri NVGT agacina koy
         run: |
           cp -r tg_plugins/map_system nvgt/plugin/map_system
-          cp -r tg_plugins/tg_audio nvgt/plugin/tg_audio
+          cp -r tg_plugins/hs_sound nvgt/plugin/hs_sound
           ls nvgt/plugin/
 
       # map_system ONCE: hicbir kutuphaneye baglanmadigi icin zincirin
@@ -108,10 +108,10 @@ jobs:
           scons -Q release/lib/map_system.dll
           ls -la release/lib/
 
-      - name: tg_audio derle
+      - name: hs_sound derle
         run: |
           cd nvgt
-          scons -Q release/lib/tg_audio.dll
+          scons -Q release/lib/hs_sound.dll
           ls -la release/lib/
 
       # Uretildigini VARSAYMIYORUZ: scons basarili donup hedefi atlayabilir
@@ -120,7 +120,7 @@ jobs:
       - name: dogrulama
         run: |
           cd nvgt/release/lib
-          for ad in map_system tg_audio; do
+          for ad in map_system hs_sound; do
             test -f "$ad.dll" || { echo "$ad.dll uretilmedi"; exit 1; }
             echo "--- $ad.dll  $(stat -c %s "$ad.dll") bayt ---"
             # dumpbin PATH'te olmayabilir; mimari bilgisi bonus, sart degil.
@@ -135,5 +135,5 @@ jobs:
           name: eklentiler_windows_x64
           path: |
             nvgt/release/lib/map_system.dll
-            nvgt/release/lib/tg_audio.dll
+            nvgt/release/lib/hs_sound.dll
           if-no-files-found: error

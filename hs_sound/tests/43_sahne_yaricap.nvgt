@@ -1,0 +1,266 @@
+#pragma namespace sound upcoming
+#pragma plugin hs_sound
+#pragma console
+#include "_harness.nvgt"
+
+/* ONLY THE GEOMETRY AROUND THE LISTENER, MERGED INTO CHUNKS.
+ *
+ * Measured with tg's real maps (every map loaded, ~5000 boxes, 16 reflecting
+ * sounds) before this: every box was its own IPLStaticMesh and Steam Audio's
+ * default scene tests every mesh against every ray, so a reflection run took
+ * seconds and the steam direct path several milliseconds a frame on the game
+ * thread. Now (tga_scene.h) the scene the simulators trace holds only the boxes
+ * intersecting the cube of half-size sound_scene_radius around the listener,
+ * merged into one mesh per chunk of sound_scene_chunk game units. This test
+ * pins:
+ *   - the properties: defaults 60 and 16, negative ignored, 0 allowed;
+ *   - a box far away is left out, comes in once the listener walks to it, and
+ *     goes again when the listener walks back; radius 0 takes every box;
+ *   - the hysteresis: walking less than a quarter of the radius re-centres
+ *     nothing, walking past it re-centres once, and a re-centre that changes no
+ *     chunk's members publishes no generation;
+ *   - a door toggle rebuilds one chunk, and an edit outside the radius builds
+ *     and publishes nothing;
+ *   - the real-time paths: the worker re-centres, the game thread spends well
+ *     under 1 ms on scene work;
+ *   - merging changes nothing audible: the steam direct path's volumetric
+ *     occlusion behind a wall's end is the same with one mesh per box (chunk 0)
+ *     and with chunks of 16, and the same burst renders with and without
+ *     merging (yaricap_kontrol.py compares the reflections in the wavs). */
+
+const string FIX = "out/yansima/";
+const string TON = "audio/tone440_mono_48k.wav";
+
+void main()
+{
+try
+{
+run();
+}
+catch
+{
+println("ERROR " + get_exception_info());
+}
+ozet();
+}
+
+void oda_kur()
+{
+sound_scene_add_acoustic("brick", 0.03, 0.04, 0.07, 0.05, 0.015, 0.015, 0.015);
+sound_scene_add_acoustic("wood", 0.11, 0.07, 0.06, 0.05, 0.07, 0.014, 0.005);
+sound_scene_add_box(1, -0.5, 10.5, -0.5, 10.5, -0.5, 0, "brick");
+sound_scene_add_box(2, -0.5, 10.5, -0.5, 10.5, 4, 4.5, "brick");
+sound_scene_add_box(3, -0.5, 0, -0.5, 10.5, 0, 4, "brick");
+sound_scene_add_box(4, 10, 10.5, -0.5, 10.5, 0, 4, "brick");
+sound_scene_add_box(5, 0, 10, -0.5, 0, 0, 4, "brick");
+sound_scene_add_box(6, 0, 10, 10, 10.5, 0, 4, "brick");
+}
+
+void dinleyici(float x)
+{
+tga_set_listener(x, 5, 1.5, 0);
+tga_render(10);
+}
+
+void kirpma()
+{
+section("radius culling");
+check(tga_engine_init_offline("out/43_yaricap.wav"), "offline init");
+check_near(sound_scene_radius, 60.0, 0.0001, "radius defaults to 60");
+check_near(sound_scene_chunk, 16.0, 0.0001, "chunk defaults to 16");
+sound_scene_radius = -5.0;
+sound_scene_chunk = -1.0;
+check_near(sound_scene_radius, 60.0, 0.0001, "negative radius ignored");
+check_near(sound_scene_chunk, 16.0, 0.0001, "negative chunk ignored");
+tga_set_listener(5, 5, 1.5, 0);
+sound_scene_reset();
+oda_kur();
+/* 200 units east: outside a cube of 60 around the room. */
+sound_scene_add_box(100, 200, 201, 0, 10, 0, 4, "brick");
+tga_render(20);
+check(sound_scene_box_count() == 7, "the store keeps every box (" + sound_scene_box_count() + ")");
+check(tga_scene_culled_box_count() == 6, "the far box is left out (" + tga_scene_culled_box_count() + " boxes traced)");
+check(tga_scene_mesh_count() >= 1 && tga_scene_mesh_count() < 6, "the room is merged into fewer meshes than boxes (" + tga_scene_mesh_count() + ")");
+
+section("hysteresis");
+uint64 m0 = tga_scene_recentres();
+uint64 g0 = tga_scene_generation();
+for (int i = 1; i <= 14; i++) dinleyici(5 + i);
+check(tga_scene_recentres() == m0, "14 units in 1-unit steps re-centre nothing (" + (tga_scene_recentres() - m0) + ")");
+check(tga_scene_generation() == g0, "and publish nothing");
+dinleyici(21);
+check(tga_scene_recentres() == m0 + 1, "16 units from the centre re-centre once (" + (tga_scene_recentres() - m0) + ")");
+check(tga_scene_generation() == g0, "a re-centre that changes no member publishes nothing");
+for (int i = 0; i < 10; i++) dinleyici(21 + (i % 2) * 3);
+check(tga_scene_recentres() == m0 + 1, "pacing near the new centre re-centres nothing more");
+
+section("walking to the far box and back");
+dinleyici(200);
+check(tga_scene_generation() > g0, "the new centre published a generation");
+check(tga_scene_culled_box_count() == 1, "at the far box: only it is traced (" + tga_scene_culled_box_count() + ")");
+dinleyici(5);
+check(tga_scene_culled_box_count() == 6, "back in the room: the room again, without the far box (" + tga_scene_culled_box_count() + ")");
+sound_scene_radius = 0.0;
+tga_render(10);
+check(tga_scene_culled_box_count() == 7, "radius 0 traces every box (" + tga_scene_culled_box_count() + ")");
+sound_scene_radius = 60.0;
+tga_render(10);
+check(tga_scene_culled_box_count() == 6, "radius 60 culls again (" + tga_scene_culled_box_count() + ")");
+
+section("door toggles");
+uint64 c0 = tga_scene_chunks_built();
+uint64 g1 = tga_scene_generation();
+sound_scene_add_box(50, 4, 6, 9.8, 10, 0, 3, "wood");
+tga_render(10);
+check(tga_scene_chunks_built() == c0 + 1, "closing the door built one chunk (" + (tga_scene_chunks_built() - c0) + ")");
+check(tga_scene_generation() > g1, "and published it");
+check(tga_scene_culled_box_count() == 7, "the door is traced");
+uint64 c1 = tga_scene_chunks_built();
+sound_scene_remove_box(50);
+tga_render(10);
+check(tga_scene_chunks_built() == c1 + 1, "opening it built one chunk (" + (tga_scene_chunks_built() - c1) + ")");
+uint64 c2 = tga_scene_chunks_built();
+uint64 g2 = tga_scene_generation();
+sound_scene_add_box(51, 300, 302, 0, 1, 0, 3, "wood");
+tga_render(10);
+sound_scene_remove_box(51);
+tga_render(10);
+check(tga_scene_chunks_built() == c2, "a door outside the radius builds nothing (" + (tga_scene_chunks_built() - c2) + ")");
+check(tga_scene_generation() == g2, "and publishes nothing");
+check(tga_scene_culled_box_count() == 6, "the room alone is traced");
+
+section("chunk side 0: one mesh per box");
+sound_scene_chunk = 0.0;
+tga_render(10);
+check(tga_scene_mesh_count() == 6, "six boxes, six meshes (" + tga_scene_mesh_count() + ")");
+sound_scene_chunk = 16.0;
+tga_render(10);
+check(tga_scene_mesh_count() < 6, "merged again (" + tga_scene_mesh_count() + ")");
+sound_scene_reset();
+tga_render(10);
+tga_engine_shutdown();
+}
+
+/* The real-time paths: the build and the re-centre on the worker. */
+void gercek_zaman()
+{
+section("real-time paths");
+check(tga_engine_init_offline("out/43_rt.wav"), "offline init");
+tga_reflection_realtime_paths(true);
+tga_set_listener(5, 5, 1.5, 0);
+sound_scene_reset();
+oda_kur();
+sound_scene_add_box(100, 200, 201, 0, 10, 0, 4, "brick");
+tga_scene_step_us_reset();
+bool oldu = false;
+timer t;
+while (t.elapsed < 5000)
+{
+tga_update();
+wait(2);
+if (!tga_scene_pending() && tga_scene_culled_box_count() == 6) { oldu = true; break; }
+}
+check(oldu, "the worker built the culled room");
+tga_set_listener(200, 5, 1.5, 0);
+oldu = false;
+t.restart();
+while (t.elapsed < 5000)
+{
+tga_update();
+wait(2);
+if (!tga_scene_pending() && tga_scene_culled_box_count() == 1) { oldu = true; break; }
+}
+check(oldu, "the worker re-centred on the far box");
+check(tga_scene_step_us_max() < 1000, "the game thread's scene work stayed under 1 ms a frame (" + tga_scene_step_us_max() + " us)");
+tga_reflection_realtime_paths(false);
+sound_scene_reset();
+tga_update();
+tga_engine_shutdown();
+}
+
+/* A wall ending in the middle of the line of sight, 16 occlusion samples:
+the volumetric occlusion is a fraction, so a different mesh layout would
+show. */
+double ortu(int parca)
+{
+tga_engine_init_offline("out/43_ortu_" + parca + ".wav");
+sound_scene_chunk = parca;
+tga_set_listener(0, 0, 0, 0);
+king_phonon_propagation = true;
+int ornek = sound_occlusion_samples;
+sound_occlusion_samples = 16;
+sound_scene_reset();
+sound_scene_add_acoustic("concrete", 0.05, 0.07, 0.08, 0.05, 0.015, 0.002, 0.001);
+sound_scene_add_box(1, -10, 0, 2.25, 2.75, -10, 10, "concrete");
+sound_scene_add_box(2, 3, 4, 6, 7, -10, 10, "concrete");
+sound_scene_add_box(3, -6, -5, -4, 4, -1, 5, "concrete");
+sound@ s = sound();
+s.load(TON);
+s.volume = -6.0;
+s.set_position(0, 5, 0);
+s.play_looped();
+tga_render(300);
+double occ = s.direct_occlusion;
+s.close();
+sound_occlusion_samples = ornek;
+king_phonon_propagation = false;
+sound_scene_reset();
+tga_render(10);
+tga_engine_shutdown();
+sound_scene_chunk = 16;
+return occ;
+}
+
+bool hazir_bekle(sound@ s, int ms)
+{
+timer t;
+while (!s.reflection_ready && t.elapsed < ms) wait(5);
+return s.reflection_ready;
+}
+
+/* 39_yansima's burst in the brick room, with a pillar and a shelf so the
+room is not one chunk; yaricap_kontrol.py compares the reflections. */
+void patlama(string cikti, int parca, bool yansima)
+{
+tga_engine_init_offline(cikti);
+sound_scene_chunk = parca;
+tga_set_listener(5, 3, 1.5, 0);
+sound_scene_reset();
+oda_kur();
+sound_scene_add_box(7, 7, 8, 7, 8, 0, 4, "brick");
+sound_scene_add_box(8, 1, 3, 8, 10, 1, 1.2, "wood");
+sound_reflections = yansima;
+sound@ s = sound();
+s.load(FIX + "patlama_kisa.wav");
+s.volume = -6.0;
+s.set_position(5, 6, 1.5);
+s.play();
+tga_render(20);
+if (yansima)
+{
+check(hazir_bekle(s, 5000), cikti + ": slot covered by a run before the burst");
+check(tga_scene_mesh_count() == (parca == 0 ? 8 : 3), cikti + ": " + tga_scene_mesh_count() + " meshes");
+}
+tga_render(2600);
+s.close();
+sound_reflections = false;
+sound_scene_reset();
+tga_render(10);
+tga_engine_shutdown();
+sound_scene_chunk = 16;
+}
+
+void run()
+{
+kirpma();
+gercek_zaman();
+section("merging changes nothing audible");
+double o0 = ortu(0);
+double o16 = ortu(16);
+check(o0 > 0.05 && o0 < 0.95, "the wall's end occludes partly with one mesh per box (" + o0 + ")");
+check_near(o16, o0, 0.02, "chunks of 16 occlude the same");
+patlama("out/43_parca0.wav", 0, true);
+patlama("out/43_parca16.wav", 16, true);
+patlama("out/43_kuru.wav", 16, false);
+println("   reflections compared by yaricap_kontrol.py");
+}
