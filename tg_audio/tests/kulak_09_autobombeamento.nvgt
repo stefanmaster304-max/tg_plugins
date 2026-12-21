@@ -1,0 +1,114 @@
+#pragma namespace sound upcoming
+#pragma plugin tg_audio
+#pragma console
+#include "_harness.nvgt"
+
+/* A FILA NAO PODE DEPENDER DE tga_update() -- regressao do "som some com o
+ * tempo, so volta reiniciando" (New World, 2026-12-18).
+ *
+ * Este script NUNCA chama tga_update()/king_system_update()/tga_render(),
+ * como o jogo em questao. So load/play/play_looped/close, em sessao longa:
+ * retrigger posicionado a ~40/s (cada um estaciona o DSP antigo na fila),
+ * churn load/play_looped/close (loop parado em fade so a drenagem para de
+ * verdade) e one-shots curtos. Sem o autobombeamento (tga_autopump, no
+ * maximo uma drenagem a cada 16 ms a partir de play/load/close) a fila e
+ * os canais mortos crescem sem parar, dsp_liberados fica 0, os canais
+ * reais (64) enchem e uma sonda nova virtualiza: muda sem erro nenhum.
+ *
+ * E kulak_* porque abre o aparelho de verdade; a suite offline nao pode
+ * ver este defeito (tga_render bombeia a cada bloco). Volume -50 dB nos
+ * sons da sessao e sonda final a -6 dB perto do ouvinte: se ela for real,
+ * o pico capturado sobe; se virtualizou, nao sobe.
+ *
+ * Medido antes/depois no harness equivalente (800 quadros, ~1300 plays):
+ * ver o relatorio da correcao. Aqui ficam as assercoes, nao os numeros
+ * daquela maquina. */
+
+const int QUADROS = 800;
+const string CURTO = "audio/tone440_mono_48k.wav";       /* 1 s */
+const string LONGO = "audio/tone440_st_48k_10s.wav";     /* 10 s */
+
+void main()
+{
+check(tga_engine_init(), "init no aparelho");
+tga_set_listener(0, 0, 0, 0);
+check(tga_capture_start("out/kulak_09.wav", 180.0), "captura ligada");
+
+sound@[] loops(4);
+for (int i = 0; i < 4; i++)
+{
+@loops[i] = sound();
+loops[i].load(CURTO);
+loops[i].volume = -50.0;
+loops[i].set_position(3.0 + i, 2.0, 0.0);
+loops[i].play_looped();
+}
+sound@[] pool(16);
+for (int i = 0; i < 16; i++)
+{
+@pool[i] = sound();
+pool[i].load(LONGO);
+pool[i].volume = -50.0;
+pool[i].set_position(5.0, double(i % 7) - 3.0, 0.0);
+}
+sound@[] anel(8);
+for (int i = 0; i < 8; i++) @anel[i] = null;
+
+int plays_falha = 0;
+for (int q = 0; q < QUADROS; q++)
+{
+sound@ s = pool[q % 16];
+s.set_position(4.0 + (q % 5), double(q % 9) - 4.0, 0.0);
+if (!s.play()) plays_falha++;
+if (q % 2 == 0)
+{
+int idx = (q / 2) % 8;
+if (anel[idx] !is null) { anel[idx].close(); @anel[idx] = null; }
+@anel[idx] = sound();
+anel[idx].load(CURTO);
+anel[idx].volume = -50.0;
+anel[idx].set_position(-4.0, 3.0, 0.0);
+if (!anel[idx].play_looped()) plays_falha++;
+}
+if (q % 8 == 0)
+{
+sound@ t = sound();
+t.load(CURTO);
+t.volume = -50.0;
+t.set_position(2.0, -2.0, 0.0);
+if (!t.play()) plays_falha++;
+t.close();
+}
+wait(25);
+}
+
+println("   pending " + tga_pending_size()
+  + " live " + tga_live_now()
+  + " dsp " + tga_dsp_created() + "/" + tga_dsp_released()
+  + " canais " + tga_playing_channels() + "/" + tga_real_channels()
+  + " autobombeamentos " + tga_autopump_count());
+check(tga_autopump_count() > 0, "autobombeamento realmente rodou");
+check(plays_falha == 0, "nenhum play falhou na sessao");
+check(tga_pending_size() < 100,
+  "fila limitada sem tga_update (" + tga_pending_size() + ")");
+check(tga_dsp_released() > 0,
+  "DSPs foram liberados durante a sessao (" + tga_dsp_released() + ")");
+check(tga_playing_channels() < 128,
+  "canais nao acumularam mortos (" + tga_playing_channels() + ")");
+
+double pico_antes = tga_capture_peak();
+sound@ sonda = sound();
+sonda.load(LONGO);
+sonda.volume = -6.0;
+sonda.set_position(1.0, 0.0, 0.0);
+check(sonda.play(), "sonda final tocou");
+wait(600);
+println("   sonda pico " + pico_antes + " -> " + tga_capture_peak()
+  + " pos " + sonda.position);
+check(tga_capture_peak() > pico_antes + 0.05,
+  "sonda final AUDIVEL no fim da sessao (nao virtualizou)");
+
+tga_engine_shutdown();
+check(tga_pending_size() == 0, "shutdown drena o resto");
+ozet();
+}

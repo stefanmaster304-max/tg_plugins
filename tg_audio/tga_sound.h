@@ -225,20 +225,14 @@ struct tga_sound {
 		load is the only place this is needed: play() requires a loaded sound,
 		so by then the system exists. */
 		if (!g_tga_system && !tga_engine_init()) return false;
+		/* AUTOBOMBEAMENTO limitado por tempo (tga_autopump, tga_engine.h):
+		nao e a drenagem por chamada que foi medida e removida daqui --
+		200 loads/quadro pagavam 922 us de drenagem CADA UM, e uma
+		transicao com centenas de loads pagava isso centenas de vezes.
+		Agora no maximo uma drenagem a cada 16 ms sai de play/load/close,
+		para a fila nao depender de o jogo chamar tga_update(). */
+		tga_autopump();
 		close();
-		/* NO DRAIN HERE, the last of the three per-sound drains to go.
-
-		close() and play() lost theirs when mass teardown was measured at 1936
-		ms of blocked game thread; this one survived because load() looked like
-		a reasonable place to reclaim the handle close() had just parked. It is
-		not: the pending list is drained once per frame by tga_update() and once
-		per block by tga_render(), and doing it here only moves other sounds'
-		release cost onto whoever is loading.
-
-		MEASURED, 200 sounds closing and loading per frame: the average drain
-		call was 922 us and there was one per LOAD, so every load carried most
-		of a millisecond of unrelated release work. A transition that loads a
-		few hundred sounds paid that a few hundred times. */
 		tga_pack_base* etkin = pack ? pack : g_tga_default_pack;
 		if (etkin && etkin->acik() && etkin->var(p)) {
 			/* AKIS: dosya geri cagrilariyla, hicbir sey okunmadan. FMOD
@@ -454,6 +448,11 @@ struct tga_sound {
 	}
 
 	bool close() {
+		/* Autobombeamento (ver load_pack): drena o que os closes/plays
+		anteriores estacionaram, no maximo uma vez a cada 16 ms. Este
+		close estaciona o seu depois; quem drena ele e a proxima chamada
+		de play/load/close -- ou o shutdown, que forca. */
+		tga_autopump();
 		/* FMOD_System_Close invalidates every sound and channel the system
 		owns, so once the engine is gone these handles dangle and must be
 		dropped WITHOUT calling FMOD. Measured: a sound still loaded at
@@ -477,20 +476,12 @@ struct tga_sound {
 			tga_sim_detach(space);
 			channel = nullptr; snd = nullptr; dsp = nullptr; path.clear(); return true;
 		}
-		/* NO DRAIN HERE EITHER, and this was the expensive one.
-
-		MEASURED on the device, closing every sound in one loop:
-		      1 sound       0 ms
-		     50 sounds      1 ms
-		    200 sounds      8 ms
-		    800 sounds   1936 ms      <- the game thread, blocked solid
-		Four times the sounds for 242 times the time, because each close ran a
-		drain and each drain scanned a pending list that was growing with every
-		close - roughly 640,000 FMOD_Channel_IsPlaying calls to do work that
-		one drain per frame does for free.
-
-		This sound still joins the pending list below; only the draining moves
-		to where it belongs. */
+		/* SEM drenagem por chamada aqui -- era a cara: fechar 800 sons
+		num loop custava 1936 ms de thread do jogo, porque cada close
+		varria uma fila que crescia a cada close (~640 mil chamadas a
+		FMOD_Channel_IsPlaying). O autobombeamento no topo desta funcao
+		e limitado por tempo (16 ms), nao por close, entao esse custo nao
+		volta; este som entra na fila abaixo e sai numa drenagem seguinte. */
 		/* !!! SIRA ONEMLI !!! Mikser ipligi halkayi SESIN userdata'sindan
 		buluyor, ve ses asagida PENDING listesine girip SONRA birakiliyor.
 		O yuzden once userdata sifirlaniyor (geri cagri null gorunce
@@ -546,11 +537,14 @@ struct tga_sound {
 
 	bool play_ex(bool dongu) {
 		if (olu() || !snd) return false;
-		/* NO DRAIN HERE. It used to drain on every play, and the drain scans
-		the whole pending list with an FMOD call per entry - so starting a
-		crowd of sounds was quadratic in the crowd size, exactly as closing one
-		was (measured: 800 closes took 1936 ms of game thread). The drain
-		belongs in tga_update(), once per frame. */
+		/* Autobombeamento limitado por tempo (tga_autopump): drenar em
+		todo play era quadratico no tamanho da multidao (800 closes =
+		1936 ms) e foi removido; drenar no maximo uma vez a cada 16 ms
+		a partir daqui e o que impede a fila -- e os canais mortos em
+		fade -- de crescerem para sempre num jogo que nunca chama
+		tga_update(). O stop() logo abaixo estaciona o DSP antigo; ele
+		sai na proxima drenagem, com o fade ja terminado. */
+		tga_autopump();
 		/* THE DSP'S LIFETIME BELONGS TO ITS CHANNEL, NOT TO stop().
 		
 		A new channel is about to replace whatever the channel field holds, and the

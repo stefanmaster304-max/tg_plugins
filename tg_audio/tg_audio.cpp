@@ -242,6 +242,10 @@ plugin_main(nvgt_plugin_shared* shared) {
 	e->RegisterGlobalFunction("int tga_get_pending_ceiling()", asFUNCTION(tga_get_pending_ceiling), asCALL_CDECL);
 	e->RegisterGlobalFunction("uint tga_valf_sayisi()", asFUNCTION(tga_valf_sayisi), asCALL_CDECL);
 	e->RegisterGlobalFunction("uint tga_pending_max()", asFUNCTION(tga_pending_max), asCALL_CDECL);
+	/* Quantas drenagens o autobombeamento (play/load/close, max 1/16 ms)
+	ja fez: sem este numero, "a fila esta curta porque bombeia" e "a fila
+	esta curta porque nada estacionou" sao indistinguiveis de fora. */
+	e->RegisterGlobalFunction("uint tga_autopump_count()", asFUNCTION(tga_autopump_count), asCALL_CDECL);
 	e->RegisterGlobalFunction("bool tga_capture_start(const string &in, double)", asFUNCTION(tga_capture_start), asCALL_CDECL);
 	e->RegisterGlobalFunction("bool tga_capture_stop()", asFUNCTION(tga_capture_stop), asCALL_CDECL);
 	e->RegisterGlobalFunction("bool tga_capture_running()", asFUNCTION(tga_capture_running), asCALL_CDECL);
