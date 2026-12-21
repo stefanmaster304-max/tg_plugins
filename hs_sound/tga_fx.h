@@ -20,7 +20,7 @@
  *
  * !!! lowpass AND highpass DO NOT USE FMOD'S LOWPASS/HIGHPASS !!!
  *
- * FMOD_DSP_TYPE_LOWPASS is deprecated AND it self-oscillates - measured in
+ * HS_DSP_TYPE_LOWPASS is deprecated AND it self-oscillates - measured in
  * this project, on a sample the user marked as "this is the same crackle"
  * (king_environment.h:456): a resonant two-pole IIR whose coefficients move
  * while its state is full goes transiently unstable and plays at FULL SCALE
@@ -69,8 +69,8 @@
 struct tga_fx_kayit {
 	/* Null while the effect is only a spec - before the first play, or after
 	a channel was retired and its DSP handed to the pending list. */
-	FMOD_DSP* dsp;
-	FMOD_DSP_TYPE tip;
+	HS_DSP* dsp;
+	HS_DSP_TYPE tip;
 	char id[33];
 	/* The string the effect was built from. Kept because a new channel needs
 	the effect built again from scratch; see WHERE THE DSPs LIVE. */
@@ -87,33 +87,33 @@ struct tga_fx_kayit {
  * guncelleme) o yuzden TEK yerde kaliyor, mikser ve ses icin ayri bir kopya
  * cikmiyor. */
 struct tga_fx_hedef {
-	FMOD_CHANNEL* ch;
-	FMOD_CHANNELGROUP* grup;
+	HS_CHANNEL* ch;
+	HS_CHANNELGROUP* grup;
 };
-static tga_fx_hedef tga_fx_kanal_hedef(FMOD_CHANNEL* c) {
+static tga_fx_hedef tga_fx_kanal_hedef(HS_CHANNEL* c) {
 	tga_fx_hedef h; h.ch = c; h.grup = nullptr; return h;
 }
-static tga_fx_hedef tga_fx_grup_hedef(FMOD_CHANNELGROUP* g) {
+static tga_fx_hedef tga_fx_grup_hedef(HS_CHANNELGROUP* g) {
 	tga_fx_hedef h; h.ch = nullptr; h.grup = g; return h;
 }
 static bool tga_fx_hedef_var(const tga_fx_hedef& h) { return h.ch || h.grup; }
 
 static int tga_fx_hedef_dsp_sayisi(const tga_fx_hedef& h) {
 	int n = 0;
-	if (h.ch) { if (FMOD_Channel_GetNumDSPs(h.ch, &n) != FMOD_OK) n = 1; }
-	else if (h.grup) { if (FMOD_ChannelGroup_GetNumDSPs(h.grup, &n) != FMOD_OK) n = 1; }
+	if (h.ch) { if (HS_Channel_GetNumDSPs(h.ch, &n) != HS_OK) n = 1; }
+	else if (h.grup) { if (HS_ChannelGroup_GetNumDSPs(h.grup, &n) != HS_OK) n = 1; }
 	return n;
 }
-static bool tga_fx_hedef_ekle(const tga_fx_hedef& h, int i, FMOD_DSP* dsp) {
-	if (h.ch) return FMOD_Channel_AddDSP(h.ch, i, dsp) == FMOD_OK;
-	if (h.grup) return FMOD_ChannelGroup_AddDSP(h.grup, i, dsp) == FMOD_OK;
+static bool tga_fx_hedef_ekle(const tga_fx_hedef& h, int i, HS_DSP* dsp) {
+	if (h.ch) return HS_Channel_AddDSP(h.ch, i, dsp) == HS_OK;
+	if (h.grup) return HS_ChannelGroup_AddDSP(h.grup, i, dsp) == HS_OK;
 	return false;
 }
-static void tga_fx_hedef_cikar(const tga_fx_hedef& h, FMOD_DSP* dsp) {
-	if (h.ch) FMOD_Channel_RemoveDSP(h.ch, dsp);
-	else if (h.grup) FMOD_ChannelGroup_RemoveDSP(h.grup, dsp);
+static void tga_fx_hedef_cikar(const tga_fx_hedef& h, HS_DSP* dsp) {
+	if (h.ch) HS_Channel_RemoveDSP(h.ch, dsp);
+	else if (h.grup) HS_ChannelGroup_RemoveDSP(h.grup, dsp);
 }
-static void tga_fx_hedef_defter_ekle(const tga_fx_hedef& h, FMOD_DSP* dsp) {
+static void tga_fx_hedef_defter_ekle(const tga_fx_hedef& h, HS_DSP* dsp) {
 	if (h.ch) tga_live_dsp_add(dsp, h.ch);
 	else if (h.grup) tga_live_dsp_add_grup(dsp, h.grup);
 }
@@ -131,24 +131,24 @@ static std::vector<std::string> tga_fx_bol(const std::string& s) {
 
 /* Only set when the token is actually there: a short spec leaves FMOD's own
 default in place rather than having this file invent one. */
-static void tga_fx_f(FMOD_DSP* d, int pid, const std::vector<std::string>& a, size_t i) {
-	if (i < a.size()) FMOD_DSP_SetParameterFloat(d, pid, (float)strtod(a[i].c_str(), nullptr));
+static void tga_fx_f(HS_DSP* d, int pid, const std::vector<std::string>& a, size_t i) {
+	if (i < a.size()) HS_DSP_SetParameterFloat(d, pid, (float)strtod(a[i].c_str(), nullptr));
 }
-static void tga_fx_i(FMOD_DSP* d, int pid, const std::vector<std::string>& a, size_t i) {
-	if (i < a.size()) FMOD_DSP_SetParameterInt(d, pid, (int)strtol(a[i].c_str(), nullptr, 10));
+static void tga_fx_i(HS_DSP* d, int pid, const std::vector<std::string>& a, size_t i) {
+	if (i < a.size()) HS_DSP_SetParameterInt(d, pid, (int)strtol(a[i].c_str(), nullptr, 10));
 }
 
-static FMOD_DSP_TYPE tga_fx_tip(const std::string& ad) {
-	if (ad == "reverb") return FMOD_DSP_TYPE_SFXREVERB;
-	if (ad == "echo") return FMOD_DSP_TYPE_ECHO;
+static HS_DSP_TYPE tga_fx_tip(const std::string& ad) {
+	if (ad == "reverb") return HS_DSP_TYPE_SFXREVERB;
+	if (ad == "echo") return HS_DSP_TYPE_ECHO;
 	/* Not LOWPASS/HIGHPASS on purpose; see the header note. */
-	if (ad == "lowpass" || ad == "highpass") return FMOD_DSP_TYPE_MULTIBAND_EQ;
-	if (ad == "chorus") return FMOD_DSP_TYPE_CHORUS;
-	if (ad == "flange") return FMOD_DSP_TYPE_FLANGE;
-	if (ad == "distortion") return FMOD_DSP_TYPE_DISTORTION;
-	if (ad == "compressor") return FMOD_DSP_TYPE_COMPRESSOR;
-	if (ad == "pitchshift") return FMOD_DSP_TYPE_PITCHSHIFT;
-	if (ad == "fader") return FMOD_DSP_TYPE_FADER;
+	if (ad == "lowpass" || ad == "highpass") return HS_DSP_TYPE_MULTIBAND_EQ;
+	if (ad == "chorus") return HS_DSP_TYPE_CHORUS;
+	if (ad == "flange") return HS_DSP_TYPE_FLANGE;
+	if (ad == "distortion") return HS_DSP_TYPE_DISTORTION;
+	if (ad == "compressor") return HS_DSP_TYPE_COMPRESSOR;
+	if (ad == "pitchshift") return HS_DSP_TYPE_PITCHSHIFT;
+	if (ad == "fader") return HS_DSP_TYPE_FADER;
 	/* --- king'in gramerindeki geri kalan tipler ---
 	Isimler ve PARAMETRE SIRASI king'den (king_fx.h), cunku uyumluluk yuzeyi
 	o; govdeler king'den DEGIL, cunku o motorda olculmus kusurlar var ve
@@ -160,17 +160,17 @@ static FMOD_DSP_TYPE tga_fx_tip(const std::string& ad) {
 	kimlikli guncellemede: "$id" ayni FMOD tipine giden baska bir isimle
 	guncellenebiliyor (tip karsilastirmasi FMOD tipi uzerinden). Farkli tipe
 	gecis reddediliyor, ki referans testinin olctugu sey de o. */
-	if (ad == "volume" || ad == "lvolume") return FMOD_DSP_TYPE_FADER;
-	if (ad == "freeverb") return FMOD_DSP_TYPE_SFXREVERB;
-	if (ad == "echo4") return FMOD_DSP_TYPE_ECHO;
-	if (ad == "bandpass" || ad == "multiband_eq") return FMOD_DSP_TYPE_MULTIBAND_EQ;
-	if (ad == "tremolo") return FMOD_DSP_TYPE_TREMOLO;
-	if (ad == "normalize") return FMOD_DSP_TYPE_NORMALIZE;
-	if (ad == "limiter") return FMOD_DSP_TYPE_LIMITER;
-	if (ad == "delay") return FMOD_DSP_TYPE_DELAY;
-	if (ad == "itecho") return FMOD_DSP_TYPE_ITECHO;
-	if (ad == "oscillator") return FMOD_DSP_TYPE_OSCILLATOR;
-	if (ad == "three_eq") return FMOD_DSP_TYPE_THREE_EQ;
+	if (ad == "volume" || ad == "lvolume") return HS_DSP_TYPE_FADER;
+	if (ad == "freeverb") return HS_DSP_TYPE_SFXREVERB;
+	if (ad == "echo4") return HS_DSP_TYPE_ECHO;
+	if (ad == "bandpass" || ad == "multiband_eq") return HS_DSP_TYPE_MULTIBAND_EQ;
+	if (ad == "tremolo") return HS_DSP_TYPE_TREMOLO;
+	if (ad == "normalize") return HS_DSP_TYPE_NORMALIZE;
+	if (ad == "limiter") return HS_DSP_TYPE_LIMITER;
+	if (ad == "delay") return HS_DSP_TYPE_DELAY;
+	if (ad == "itecho") return HS_DSP_TYPE_ITECHO;
+	if (ad == "oscillator") return HS_DSP_TYPE_OSCILLATOR;
+	if (ad == "three_eq") return HS_DSP_TYPE_THREE_EQ;
 	/* !!! DORDU DE FMOD'DA DEPRECATED, VE BIRI BU PROJENIN CITIRTI SINIFI !!!
 	Yine de gercek tipleriyle kuruluyorlar: isim belirli bir filtreyi vaat
 	ediyor ve sessizce MULTIBAND_EQ'ya cevirmek "itlowpass:1200:8" isteyen
@@ -185,11 +185,11 @@ static FMOD_DSP_TYPE tga_fx_tip(const std::string& ad) {
 	Deprecated olmanin bedeli ileride: bir FMOD yukseltmesi bu dortluyu
 	kaldirirsa isimler duser. Semantigi bugun yalan soylemek o riskten daha
 	pahali. */
-	if (ad == "itlowpass") return FMOD_DSP_TYPE_ITLOWPASS;
-	if (ad == "lowpass_simple") return FMOD_DSP_TYPE_LOWPASS_SIMPLE;
-	if (ad == "highpass_simple") return FMOD_DSP_TYPE_HIGHPASS_SIMPLE;
-	if (ad == "parameq") return FMOD_DSP_TYPE_PARAMEQ;
-	return FMOD_DSP_TYPE_UNKNOWN;
+	if (ad == "itlowpass") return HS_DSP_TYPE_ITLOWPASS;
+	if (ad == "lowpass_simple") return HS_DSP_TYPE_LOWPASS_SIMPLE;
+	if (ad == "highpass_simple") return HS_DSP_TYPE_HIGHPASS_SIMPLE;
+	if (ad == "parameq") return HS_DSP_TYPE_PARAMEQ;
+	return HS_DSP_TYPE_UNKNOWN;
 }
 
 /* FMOD'un FADER_GAIN araligi -80..10 dB. Kendimiz kirpiyoruz ki sonuc
@@ -224,61 +224,61 @@ static float tga_fx_q_kirp(float q) {
 an update by id can re-apply onto the live DSP without building a throwaway
 one (king copies parameters off a temporary DSP; this does the same work with
 no allocation). */
-static void tga_fx_param_uygula(FMOD_DSP* dsp, const std::string& ad,
+static void tga_fx_param_uygula(HS_DSP* dsp, const std::string& ad,
 	const std::vector<std::string>& a, size_t b) {
 	if (!dsp) return;
 	if (ad == "reverb") {
-		tga_fx_f(dsp, FMOD_DSP_SFXREVERB_DECAYTIME, a, b + 1);
-		tga_fx_f(dsp, FMOD_DSP_SFXREVERB_EARLYDELAY, a, b + 2);
-		tga_fx_f(dsp, FMOD_DSP_SFXREVERB_LATEDELAY, a, b + 3);
-		tga_fx_f(dsp, FMOD_DSP_SFXREVERB_HFREFERENCE, a, b + 4);
-		tga_fx_f(dsp, FMOD_DSP_SFXREVERB_HFDECAYRATIO, a, b + 5);
-		tga_fx_f(dsp, FMOD_DSP_SFXREVERB_DIFFUSION, a, b + 6);
-		tga_fx_f(dsp, FMOD_DSP_SFXREVERB_DENSITY, a, b + 7);
-		tga_fx_f(dsp, FMOD_DSP_SFXREVERB_LOWSHELFFREQUENCY, a, b + 8);
-		tga_fx_f(dsp, FMOD_DSP_SFXREVERB_LOWSHELFGAIN, a, b + 9);
-		tga_fx_f(dsp, FMOD_DSP_SFXREVERB_HIGHCUT, a, b + 10);
-		tga_fx_f(dsp, FMOD_DSP_SFXREVERB_EARLYLATEMIX, a, b + 11);
-		tga_fx_f(dsp, FMOD_DSP_SFXREVERB_WETLEVEL, a, b + 12);
-		tga_fx_f(dsp, FMOD_DSP_SFXREVERB_DRYLEVEL, a, b + 13);
+		tga_fx_f(dsp, HS_DSP_SFXREVERB_DECAYTIME, a, b + 1);
+		tga_fx_f(dsp, HS_DSP_SFXREVERB_EARLYDELAY, a, b + 2);
+		tga_fx_f(dsp, HS_DSP_SFXREVERB_LATEDELAY, a, b + 3);
+		tga_fx_f(dsp, HS_DSP_SFXREVERB_HFREFERENCE, a, b + 4);
+		tga_fx_f(dsp, HS_DSP_SFXREVERB_HFDECAYRATIO, a, b + 5);
+		tga_fx_f(dsp, HS_DSP_SFXREVERB_DIFFUSION, a, b + 6);
+		tga_fx_f(dsp, HS_DSP_SFXREVERB_DENSITY, a, b + 7);
+		tga_fx_f(dsp, HS_DSP_SFXREVERB_LOWSHELFFREQUENCY, a, b + 8);
+		tga_fx_f(dsp, HS_DSP_SFXREVERB_LOWSHELFGAIN, a, b + 9);
+		tga_fx_f(dsp, HS_DSP_SFXREVERB_HIGHCUT, a, b + 10);
+		tga_fx_f(dsp, HS_DSP_SFXREVERB_EARLYLATEMIX, a, b + 11);
+		tga_fx_f(dsp, HS_DSP_SFXREVERB_WETLEVEL, a, b + 12);
+		tga_fx_f(dsp, HS_DSP_SFXREVERB_DRYLEVEL, a, b + 13);
 	} else if (ad == "echo") {
-		tga_fx_f(dsp, FMOD_DSP_ECHO_DELAY, a, b + 1);
-		tga_fx_f(dsp, FMOD_DSP_ECHO_FEEDBACK, a, b + 2);
-		tga_fx_f(dsp, FMOD_DSP_ECHO_DRYLEVEL, a, b + 3);
-		tga_fx_f(dsp, FMOD_DSP_ECHO_WETLEVEL, a, b + 4);
+		tga_fx_f(dsp, HS_DSP_ECHO_DELAY, a, b + 1);
+		tga_fx_f(dsp, HS_DSP_ECHO_FEEDBACK, a, b + 2);
+		tga_fx_f(dsp, HS_DSP_ECHO_DRYLEVEL, a, b + 3);
+		tga_fx_f(dsp, HS_DSP_ECHO_WETLEVEL, a, b + 4);
 	} else if (ad == "lowpass" || ad == "highpass") {
 		/* Band A carries the whole filter: the other four bands stay at their
 		default (disabled), so this is a plain 12 dB/octave shelf of the type
 		the name promises. */
-		FMOD_DSP_SetParameterInt(dsp, FMOD_DSP_MULTIBAND_EQ_A_FILTER,
-			ad == "lowpass" ? FMOD_DSP_MULTIBAND_EQ_FILTER_LOWPASS_12DB
-			                : FMOD_DSP_MULTIBAND_EQ_FILTER_HIGHPASS_12DB);
-		tga_fx_f(dsp, FMOD_DSP_MULTIBAND_EQ_A_FREQUENCY, a, b + 1);
+		HS_DSP_SetParameterInt(dsp, HS_DSP_MULTIBAND_EQ_A_FILTER,
+			ad == "lowpass" ? HS_DSP_MULTIBAND_EQ_FILTER_LOWPASS_12DB
+			                : HS_DSP_MULTIBAND_EQ_FILTER_HIGHPASS_12DB);
+		tga_fx_f(dsp, HS_DSP_MULTIBAND_EQ_A_FREQUENCY, a, b + 1);
 		/* The second value is Q. Clamped, and absent means Butterworth. */
 		float q = (b + 2 < a.size()) ? (float)strtod(a[b + 2].c_str(), nullptr) : 0.707f;
-		FMOD_DSP_SetParameterFloat(dsp, FMOD_DSP_MULTIBAND_EQ_A_Q, tga_fx_q_kirp(q));
+		HS_DSP_SetParameterFloat(dsp, HS_DSP_MULTIBAND_EQ_A_Q, tga_fx_q_kirp(q));
 	} else if (ad == "chorus") {
-		tga_fx_f(dsp, FMOD_DSP_CHORUS_MIX, a, b + 1);
-		tga_fx_f(dsp, FMOD_DSP_CHORUS_RATE, a, b + 2);
-		tga_fx_f(dsp, FMOD_DSP_CHORUS_DEPTH, a, b + 3);
+		tga_fx_f(dsp, HS_DSP_CHORUS_MIX, a, b + 1);
+		tga_fx_f(dsp, HS_DSP_CHORUS_RATE, a, b + 2);
+		tga_fx_f(dsp, HS_DSP_CHORUS_DEPTH, a, b + 3);
 	} else if (ad == "flange") {
-		tga_fx_f(dsp, FMOD_DSP_FLANGE_MIX, a, b + 1);
-		tga_fx_f(dsp, FMOD_DSP_FLANGE_DEPTH, a, b + 2);
-		tga_fx_f(dsp, FMOD_DSP_FLANGE_RATE, a, b + 3);
+		tga_fx_f(dsp, HS_DSP_FLANGE_MIX, a, b + 1);
+		tga_fx_f(dsp, HS_DSP_FLANGE_DEPTH, a, b + 2);
+		tga_fx_f(dsp, HS_DSP_FLANGE_RATE, a, b + 3);
 	} else if (ad == "distortion") {
-		tga_fx_f(dsp, FMOD_DSP_DISTORTION_LEVEL, a, b + 1);
+		tga_fx_f(dsp, HS_DSP_DISTORTION_LEVEL, a, b + 1);
 	} else if (ad == "compressor") {
-		tga_fx_f(dsp, FMOD_DSP_COMPRESSOR_THRESHOLD, a, b + 1);
-		tga_fx_f(dsp, FMOD_DSP_COMPRESSOR_RATIO, a, b + 2);
-		tga_fx_f(dsp, FMOD_DSP_COMPRESSOR_ATTACK, a, b + 3);
-		tga_fx_f(dsp, FMOD_DSP_COMPRESSOR_RELEASE, a, b + 4);
-		tga_fx_f(dsp, FMOD_DSP_COMPRESSOR_GAINMAKEUP, a, b + 5);
+		tga_fx_f(dsp, HS_DSP_COMPRESSOR_THRESHOLD, a, b + 1);
+		tga_fx_f(dsp, HS_DSP_COMPRESSOR_RATIO, a, b + 2);
+		tga_fx_f(dsp, HS_DSP_COMPRESSOR_ATTACK, a, b + 3);
+		tga_fx_f(dsp, HS_DSP_COMPRESSOR_RELEASE, a, b + 4);
+		tga_fx_f(dsp, HS_DSP_COMPRESSOR_GAINMAKEUP, a, b + 5);
 	} else if (ad == "pitchshift") {
-		tga_fx_f(dsp, FMOD_DSP_PITCHSHIFT_PITCH, a, b + 1);
-		tga_fx_i(dsp, FMOD_DSP_PITCHSHIFT_FFTSIZE, a, b + 2);
-		tga_fx_i(dsp, FMOD_DSP_PITCHSHIFT_OVERLAP, a, b + 3);
+		tga_fx_f(dsp, HS_DSP_PITCHSHIFT_PITCH, a, b + 1);
+		tga_fx_i(dsp, HS_DSP_PITCHSHIFT_FFTSIZE, a, b + 2);
+		tga_fx_i(dsp, HS_DSP_PITCHSHIFT_OVERLAP, a, b + 3);
 	} else if (ad == "fader") {
-		tga_fx_f(dsp, FMOD_DSP_FADER_GAIN, a, b + 1);
+		tga_fx_f(dsp, HS_DSP_FADER_GAIN, a, b + 1);
 	} else if (ad == "volume") {
 		/* !!! LEGACY'NIN OLCEGI, KING'IN DEGIL !!! legacy'de deger 0..1
 		arasi bir YUZDE-dB: amp = 10^((v*100-100)/20), yani 1.0 = 0 dB,
@@ -292,7 +292,7 @@ static void tga_fx_param_uygula(FMOD_DSP* dsp, const std::string& ad,
 		ayri. */
 		if (b + 1 < a.size()) {
 			const double v = strtod(a[b + 1].c_str(), nullptr);
-			FMOD_DSP_SetParameterFloat(dsp, FMOD_DSP_FADER_GAIN,
+			HS_DSP_SetParameterFloat(dsp, HS_DSP_FADER_GAIN,
 				tga_fx_db_kirp(v * 100.0 - 100.0));
 		}
 	} else if (ad == "lvolume") {
@@ -301,7 +301,7 @@ static void tga_fx_param_uygula(FMOD_DSP* dsp, const std::string& ad,
 		if (b + 1 < a.size()) {
 			double amp = strtod(a[b + 1].c_str(), nullptr);
 			if (amp < 1e-5) amp = 1e-5;
-			FMOD_DSP_SetParameterFloat(dsp, FMOD_DSP_FADER_GAIN,
+			HS_DSP_SetParameterFloat(dsp, HS_DSP_FADER_GAIN,
 				tga_fx_db_kirp(20.0 * log10(amp)));
 		}
 	} else if (ad == "freeverb") {
@@ -319,48 +319,48 @@ static void tga_fx_param_uygula(FMOD_DSP* dsp, const std::string& ad,
 		const double oda = (b + 3 < a.size()) ? strtod(a[b + 3].c_str(), nullptr) : 0.5;
 		const double sonum = (b + 4 < a.size()) ? strtod(a[b + 4].c_str(), nullptr) : 0.5;
 		const double genis = (b + 5 < a.size()) ? strtod(a[b + 5].c_str(), nullptr) : 1.0;
-		FMOD_DSP_SetParameterFloat(dsp, FMOD_DSP_SFXREVERB_DECAYTIME, (float)(200.0 + oda * 7800.0));
-		FMOD_DSP_SetParameterFloat(dsp, FMOD_DSP_SFXREVERB_DIFFUSION, (float)(genis * 100.0));
-		FMOD_DSP_SetParameterFloat(dsp, FMOD_DSP_SFXREVERB_DENSITY, 80.0f);
-		FMOD_DSP_SetParameterFloat(dsp, FMOD_DSP_SFXREVERB_HIGHCUT, (float)(1000.0 + (1.0 - sonum) * 19000.0));
-		FMOD_DSP_SetParameterFloat(dsp, FMOD_DSP_SFXREVERB_WETLEVEL, (float)(-80.0 + wet * 80.0));
-		FMOD_DSP_SetParameterFloat(dsp, FMOD_DSP_SFXREVERB_DRYLEVEL, (float)(-80.0 + dry * 80.0));
+		HS_DSP_SetParameterFloat(dsp, HS_DSP_SFXREVERB_DECAYTIME, (float)(200.0 + oda * 7800.0));
+		HS_DSP_SetParameterFloat(dsp, HS_DSP_SFXREVERB_DIFFUSION, (float)(genis * 100.0));
+		HS_DSP_SetParameterFloat(dsp, HS_DSP_SFXREVERB_DENSITY, 80.0f);
+		HS_DSP_SetParameterFloat(dsp, HS_DSP_SFXREVERB_HIGHCUT, (float)(1000.0 + (1.0 - sonum) * 19000.0));
+		HS_DSP_SetParameterFloat(dsp, HS_DSP_SFXREVERB_WETLEVEL, (float)(-80.0 + wet * 80.0));
+		HS_DSP_SetParameterFloat(dsp, HS_DSP_SFXREVERB_DRYLEVEL, (float)(-80.0 + dry * 80.0));
 	} else if (ad == "echo4") {
 		/* legacy'nin dort parametreli echo'su: dry:wet:feedback:delay.
 		FMOD'un echo'suna esleniyor, bizim "echo" ismimiz FMOD'un kendi
 		sirasini (delay:feedback:dry:wet) kullaniyor. */
-		tga_fx_f(dsp, FMOD_DSP_ECHO_DRYLEVEL, a, b + 1);
-		tga_fx_f(dsp, FMOD_DSP_ECHO_WETLEVEL, a, b + 2);
-		tga_fx_f(dsp, FMOD_DSP_ECHO_FEEDBACK, a, b + 3);
-		tga_fx_f(dsp, FMOD_DSP_ECHO_DELAY, a, b + 4);
+		tga_fx_f(dsp, HS_DSP_ECHO_DRYLEVEL, a, b + 1);
+		tga_fx_f(dsp, HS_DSP_ECHO_WETLEVEL, a, b + 2);
+		tga_fx_f(dsp, HS_DSP_ECHO_FEEDBACK, a, b + 3);
+		tga_fx_f(dsp, HS_DSP_ECHO_DELAY, a, b + 4);
 	} else if (ad == "tremolo") {
-		tga_fx_f(dsp, FMOD_DSP_TREMOLO_FREQUENCY, a, b + 1);
-		tga_fx_f(dsp, FMOD_DSP_TREMOLO_DEPTH, a, b + 2);
-		tga_fx_f(dsp, FMOD_DSP_TREMOLO_SHAPE, a, b + 3);
-		tga_fx_f(dsp, FMOD_DSP_TREMOLO_SKEW, a, b + 4);
-		tga_fx_f(dsp, FMOD_DSP_TREMOLO_DUTY, a, b + 5);
-		tga_fx_f(dsp, FMOD_DSP_TREMOLO_SQUARE, a, b + 6);
-		tga_fx_f(dsp, FMOD_DSP_TREMOLO_PHASE, a, b + 7);
-		tga_fx_f(dsp, FMOD_DSP_TREMOLO_SPREAD, a, b + 8);
+		tga_fx_f(dsp, HS_DSP_TREMOLO_FREQUENCY, a, b + 1);
+		tga_fx_f(dsp, HS_DSP_TREMOLO_DEPTH, a, b + 2);
+		tga_fx_f(dsp, HS_DSP_TREMOLO_SHAPE, a, b + 3);
+		tga_fx_f(dsp, HS_DSP_TREMOLO_SKEW, a, b + 4);
+		tga_fx_f(dsp, HS_DSP_TREMOLO_DUTY, a, b + 5);
+		tga_fx_f(dsp, HS_DSP_TREMOLO_SQUARE, a, b + 6);
+		tga_fx_f(dsp, HS_DSP_TREMOLO_PHASE, a, b + 7);
+		tga_fx_f(dsp, HS_DSP_TREMOLO_SPREAD, a, b + 8);
 	} else if (ad == "normalize") {
-		tga_fx_f(dsp, FMOD_DSP_NORMALIZE_FADETIME, a, b + 1);
-		tga_fx_f(dsp, FMOD_DSP_NORMALIZE_THRESHOLD, a, b + 2);
-		tga_fx_f(dsp, FMOD_DSP_NORMALIZE_MAXAMP, a, b + 3);
+		tga_fx_f(dsp, HS_DSP_NORMALIZE_FADETIME, a, b + 1);
+		tga_fx_f(dsp, HS_DSP_NORMALIZE_THRESHOLD, a, b + 2);
+		tga_fx_f(dsp, HS_DSP_NORMALIZE_MAXAMP, a, b + 3);
 	} else if (ad == "limiter") {
-		tga_fx_f(dsp, FMOD_DSP_LIMITER_RELEASETIME, a, b + 1);
-		tga_fx_f(dsp, FMOD_DSP_LIMITER_CEILING, a, b + 2);
-		tga_fx_f(dsp, FMOD_DSP_LIMITER_MAXIMIZERGAIN, a, b + 3);
+		tga_fx_f(dsp, HS_DSP_LIMITER_RELEASETIME, a, b + 1);
+		tga_fx_f(dsp, HS_DSP_LIMITER_CEILING, a, b + 2);
+		tga_fx_f(dsp, HS_DSP_LIMITER_MAXIMIZERGAIN, a, b + 3);
 	} else if (ad == "parameq") {
-		tga_fx_f(dsp, FMOD_DSP_PARAMEQ_CENTER, a, b + 1);
-		tga_fx_f(dsp, FMOD_DSP_PARAMEQ_BANDWIDTH, a, b + 2);
-		tga_fx_f(dsp, FMOD_DSP_PARAMEQ_GAIN, a, b + 3);
+		tga_fx_f(dsp, HS_DSP_PARAMEQ_CENTER, a, b + 1);
+		tga_fx_f(dsp, HS_DSP_PARAMEQ_BANDWIDTH, a, b + 2);
+		tga_fx_f(dsp, HS_DSP_PARAMEQ_GAIN, a, b + 3);
 	} else if (ad == "three_eq") {
-		tga_fx_f(dsp, FMOD_DSP_THREE_EQ_LOWGAIN, a, b + 1);
-		tga_fx_f(dsp, FMOD_DSP_THREE_EQ_MIDGAIN, a, b + 2);
-		tga_fx_f(dsp, FMOD_DSP_THREE_EQ_HIGHGAIN, a, b + 3);
-		tga_fx_f(dsp, FMOD_DSP_THREE_EQ_LOWCROSSOVER, a, b + 4);
-		tga_fx_f(dsp, FMOD_DSP_THREE_EQ_HIGHCROSSOVER, a, b + 5);
-		tga_fx_i(dsp, FMOD_DSP_THREE_EQ_CROSSOVERSLOPE, a, b + 6);
+		tga_fx_f(dsp, HS_DSP_THREE_EQ_LOWGAIN, a, b + 1);
+		tga_fx_f(dsp, HS_DSP_THREE_EQ_MIDGAIN, a, b + 2);
+		tga_fx_f(dsp, HS_DSP_THREE_EQ_HIGHGAIN, a, b + 3);
+		tga_fx_f(dsp, HS_DSP_THREE_EQ_LOWCROSSOVER, a, b + 4);
+		tga_fx_f(dsp, HS_DSP_THREE_EQ_HIGHCROSSOVER, a, b + 5);
+		tga_fx_i(dsp, HS_DSP_THREE_EQ_CROSSOVERSLOPE, a, b + 6);
 	} else if (ad == "delay") {
 		/* !!! MAXDELAY ONCE YAZILIYOR VE VERILMEZSE TURETILIYOR !!!
 		FMOD'un maxdelay varsayilani 10 ms ve kanal gecikmeleri ona
@@ -377,65 +377,65 @@ static void tga_fx_param_uygula(FMOD_DSP* dsp, const std::string& ad,
 		if (mx < 0.0) mx = (c0 > c1) ? c0 : c1;
 		if (mx >= 0.0) {
 			if (mx > 10000.0) mx = 10000.0;
-			FMOD_DSP_SetParameterFloat(dsp, FMOD_DSP_DELAY_MAXDELAY, (float)mx);
+			HS_DSP_SetParameterFloat(dsp, HS_DSP_DELAY_MAXDELAY, (float)mx);
 		}
-		tga_fx_f(dsp, FMOD_DSP_DELAY_CH0, a, b + 1);
-		tga_fx_f(dsp, FMOD_DSP_DELAY_CH1, a, b + 2);
+		tga_fx_f(dsp, HS_DSP_DELAY_CH0, a, b + 1);
+		tga_fx_f(dsp, HS_DSP_DELAY_CH1, a, b + 2);
 	} else if (ad == "itecho") {
-		tga_fx_f(dsp, FMOD_DSP_ITECHO_WETDRYMIX, a, b + 1);
-		tga_fx_f(dsp, FMOD_DSP_ITECHO_FEEDBACK, a, b + 2);
-		tga_fx_f(dsp, FMOD_DSP_ITECHO_LEFTDELAY, a, b + 3);
-		tga_fx_f(dsp, FMOD_DSP_ITECHO_RIGHTDELAY, a, b + 4);
-		tga_fx_f(dsp, FMOD_DSP_ITECHO_PANDELAY, a, b + 5);
+		tga_fx_f(dsp, HS_DSP_ITECHO_WETDRYMIX, a, b + 1);
+		tga_fx_f(dsp, HS_DSP_ITECHO_FEEDBACK, a, b + 2);
+		tga_fx_f(dsp, HS_DSP_ITECHO_LEFTDELAY, a, b + 3);
+		tga_fx_f(dsp, HS_DSP_ITECHO_RIGHTDELAY, a, b + 4);
+		tga_fx_f(dsp, HS_DSP_ITECHO_PANDELAY, a, b + 5);
 	} else if (ad == "itlowpass") {
-		tga_fx_f(dsp, FMOD_DSP_ITLOWPASS_CUTOFF, a, b + 1);
-		tga_fx_f(dsp, FMOD_DSP_ITLOWPASS_RESONANCE, a, b + 2);
+		tga_fx_f(dsp, HS_DSP_ITLOWPASS_CUTOFF, a, b + 1);
+		tga_fx_f(dsp, HS_DSP_ITLOWPASS_RESONANCE, a, b + 2);
 	} else if (ad == "lowpass_simple") {
-		tga_fx_f(dsp, FMOD_DSP_LOWPASS_SIMPLE_CUTOFF, a, b + 1);
+		tga_fx_f(dsp, HS_DSP_LOWPASS_SIMPLE_CUTOFF, a, b + 1);
 	} else if (ad == "highpass_simple") {
-		tga_fx_f(dsp, FMOD_DSP_HIGHPASS_SIMPLE_CUTOFF, a, b + 1);
+		tga_fx_f(dsp, HS_DSP_HIGHPASS_SIMPLE_CUTOFF, a, b + 1);
 	} else if (ad == "oscillator") {
-		tga_fx_i(dsp, FMOD_DSP_OSCILLATOR_TYPE, a, b + 1);
-		tga_fx_f(dsp, FMOD_DSP_OSCILLATOR_RATE, a, b + 2);
+		tga_fx_i(dsp, HS_DSP_OSCILLATOR_TYPE, a, b + 1);
+		tga_fx_f(dsp, HS_DSP_OSCILLATOR_RATE, a, b + 2);
 	} else if (ad == "bandpass") {
 		/* legacy'nin bandpass'i; ikinci deger Q, bu dosyadaki lowpass ve
 		highpass ile ayni kural. Q ayni yerden kirpiliyor: cinlayan bir
 		iki kutuplu bolum zaten bu projenin citirti kaynagi. */
-		FMOD_DSP_SetParameterInt(dsp, FMOD_DSP_MULTIBAND_EQ_A_FILTER,
-			FMOD_DSP_MULTIBAND_EQ_FILTER_BANDPASS);
-		tga_fx_f(dsp, FMOD_DSP_MULTIBAND_EQ_A_FREQUENCY, a, b + 1);
+		HS_DSP_SetParameterInt(dsp, HS_DSP_MULTIBAND_EQ_A_FILTER,
+			HS_DSP_MULTIBAND_EQ_FILTER_BANDPASS);
+		tga_fx_f(dsp, HS_DSP_MULTIBAND_EQ_A_FREQUENCY, a, b + 1);
 		if (b + 2 < a.size()) {
-			FMOD_DSP_SetParameterFloat(dsp, FMOD_DSP_MULTIBAND_EQ_A_Q,
+			HS_DSP_SetParameterFloat(dsp, HS_DSP_MULTIBAND_EQ_A_Q,
 				tga_fx_q_kirp((float)strtod(a[b + 2].c_str(), nullptr)));
 		}
-		tga_fx_f(dsp, FMOD_DSP_MULTIBAND_EQ_A_GAIN, a, b + 3);
+		tga_fx_f(dsp, HS_DSP_MULTIBAND_EQ_A_GAIN, a, b + 3);
 	} else if (ad == "multiband_eq") {
 		/* Bes bant, bant basina dort deger: filtre:frekans:q:kazanc.
 		Parametresiz cagrilirsa butun bantlar FMOD'un varsayilaninda
 		(kapali) kalir, yani etkisiz bir EQ -- referans testi tam bunu
 		kuruyor ve kurulabilmesini bekliyor. */
 		static const int fil[5] = {
-			FMOD_DSP_MULTIBAND_EQ_A_FILTER, FMOD_DSP_MULTIBAND_EQ_B_FILTER,
-			FMOD_DSP_MULTIBAND_EQ_C_FILTER, FMOD_DSP_MULTIBAND_EQ_D_FILTER,
-			FMOD_DSP_MULTIBAND_EQ_E_FILTER };
+			HS_DSP_MULTIBAND_EQ_A_FILTER, HS_DSP_MULTIBAND_EQ_B_FILTER,
+			HS_DSP_MULTIBAND_EQ_C_FILTER, HS_DSP_MULTIBAND_EQ_D_FILTER,
+			HS_DSP_MULTIBAND_EQ_E_FILTER };
 		static const int frk[5] = {
-			FMOD_DSP_MULTIBAND_EQ_A_FREQUENCY, FMOD_DSP_MULTIBAND_EQ_B_FREQUENCY,
-			FMOD_DSP_MULTIBAND_EQ_C_FREQUENCY, FMOD_DSP_MULTIBAND_EQ_D_FREQUENCY,
-			FMOD_DSP_MULTIBAND_EQ_E_FREQUENCY };
+			HS_DSP_MULTIBAND_EQ_A_FREQUENCY, HS_DSP_MULTIBAND_EQ_B_FREQUENCY,
+			HS_DSP_MULTIBAND_EQ_C_FREQUENCY, HS_DSP_MULTIBAND_EQ_D_FREQUENCY,
+			HS_DSP_MULTIBAND_EQ_E_FREQUENCY };
 		static const int qq[5] = {
-			FMOD_DSP_MULTIBAND_EQ_A_Q, FMOD_DSP_MULTIBAND_EQ_B_Q,
-			FMOD_DSP_MULTIBAND_EQ_C_Q, FMOD_DSP_MULTIBAND_EQ_D_Q,
-			FMOD_DSP_MULTIBAND_EQ_E_Q };
+			HS_DSP_MULTIBAND_EQ_A_Q, HS_DSP_MULTIBAND_EQ_B_Q,
+			HS_DSP_MULTIBAND_EQ_C_Q, HS_DSP_MULTIBAND_EQ_D_Q,
+			HS_DSP_MULTIBAND_EQ_E_Q };
 		static const int kaz[5] = {
-			FMOD_DSP_MULTIBAND_EQ_A_GAIN, FMOD_DSP_MULTIBAND_EQ_B_GAIN,
-			FMOD_DSP_MULTIBAND_EQ_C_GAIN, FMOD_DSP_MULTIBAND_EQ_D_GAIN,
-			FMOD_DSP_MULTIBAND_EQ_E_GAIN };
+			HS_DSP_MULTIBAND_EQ_A_GAIN, HS_DSP_MULTIBAND_EQ_B_GAIN,
+			HS_DSP_MULTIBAND_EQ_C_GAIN, HS_DSP_MULTIBAND_EQ_D_GAIN,
+			HS_DSP_MULTIBAND_EQ_E_GAIN };
 		for (int k = 0; k < 5; k++) {
 			const size_t t = b + 1 + (size_t)k * 4;
 			tga_fx_i(dsp, fil[k], a, t);
 			tga_fx_f(dsp, frk[k], a, t + 1);
 			if (t + 2 < a.size()) {
-				FMOD_DSP_SetParameterFloat(dsp, qq[k],
+				HS_DSP_SetParameterFloat(dsp, qq[k],
 					tga_fx_q_kirp((float)strtod(a[t + 2].c_str(), nullptr)));
 			}
 			tga_fx_f(dsp, kaz[k], a, t + 3);
@@ -445,12 +445,12 @@ static void tga_fx_param_uygula(FMOD_DSP* dsp, const std::string& ad,
 
 /* Creates the DSP but does NOT attach it: attaching belongs to whoever owns
 the channel, and at set_fx time there may not be one. */
-static FMOD_DSP* tga_fx_dsp_kur(const std::vector<std::string>& a, size_t b, FMOD_DSP_TYPE& tip_cik) {
+static HS_DSP* tga_fx_dsp_kur(const std::vector<std::string>& a, size_t b, HS_DSP_TYPE& tip_cik) {
 	if (b >= a.size() || !g_tga_system) return nullptr;
-	const FMOD_DSP_TYPE tip = tga_fx_tip(a[b]);
-	if (tip == FMOD_DSP_TYPE_UNKNOWN) return nullptr;
-	FMOD_DSP* dsp = nullptr;
-	if (FMOD_System_CreateDSPByType(g_tga_system, tip, &dsp) != FMOD_OK) return nullptr;
+	const HS_DSP_TYPE tip = tga_fx_tip(a[b]);
+	if (tip == HS_DSP_TYPE_UNKNOWN) return nullptr;
+	HS_DSP* dsp = nullptr;
+	if (HS_System_CreateDSPByType(g_tga_system, tip, &dsp) != HS_OK) return nullptr;
 	tga_fx_param_uygula(dsp, a[b], a, b);
 	tip_cik = tip;
 	return dsp;
@@ -458,7 +458,7 @@ static FMOD_DSP* tga_fx_dsp_kur(const std::vector<std::string>& a, size_t b, FMO
 
 /* Attaches at the END of the chain, after the spatialiser at index 0: a room
 effect belongs on the already-spatialised signal, not before it. */
-static bool tga_fx_takil(const tga_fx_hedef& h, FMOD_DSP* dsp) {
+static bool tga_fx_takil(const tga_fx_hedef& h, HS_DSP* dsp) {
 	if (!tga_fx_hedef_var(h) || !dsp) return false;
 	return tga_fx_hedef_ekle(h, tga_fx_hedef_dsp_sayisi(h), dsp);
 }
@@ -467,22 +467,22 @@ static void tga_fx_dsp_sok(const tga_fx_hedef& h, tga_fx_kayit& e) {
 	if (!e.dsp) return;
 	tga_fx_hedef_cikar(h, e.dsp);
 	tga_live_dsp_remove(e.dsp);
-	FMOD_DSP_Release(e.dsp);
+	HS_DSP_Release(e.dsp);
 	e.dsp = nullptr;
 }
 
 /* Rebuilds every effect onto a fresh channel. Called from play_ex while the
 channel is still paused. */
-static void tga_fx_kanala_kur(std::vector<tga_fx_kayit>& liste, FMOD_CHANNEL* ch) {
+static void tga_fx_kanala_kur(std::vector<tga_fx_kayit>& liste, HS_CHANNEL* ch) {
 	if (!ch) return;
 	for (size_t i = 0; i < liste.size(); i++) {
 		if (liste[i].dsp) continue;
-		FMOD_DSP_TYPE tip = FMOD_DSP_TYPE_UNKNOWN;
+		HS_DSP_TYPE tip = HS_DSP_TYPE_UNKNOWN;
 		std::vector<std::string> a = tga_fx_bol(liste[i].spec);
 		size_t b = (!a.empty() && a[0].size() && a[0][0] == '$') ? 1 : 0;
-		FMOD_DSP* dsp = tga_fx_dsp_kur(a, b, tip);
+		HS_DSP* dsp = tga_fx_dsp_kur(a, b, tip);
 		if (!dsp) continue;
-		if (!tga_fx_takil(tga_fx_kanal_hedef(ch), dsp)) { FMOD_DSP_Release(dsp); continue; }
+		if (!tga_fx_takil(tga_fx_kanal_hedef(ch), dsp)) { HS_DSP_Release(dsp); continue; }
 		liste[i].dsp = dsp;
 		liste[i].tip = tip;
 		tga_live_dsp_add(dsp, ch);
@@ -494,7 +494,7 @@ pending list so they are released only after it has finished, exactly as
 stop() does with the spatialiser. The specs stay, so the next play rebuilds
 them. dur_saati is 0 here because the channel's own stop is already scheduled
 by the entry stop() pushes - a second schedule would stop it twice. */
-static void tga_fx_kanaldan_park_et(std::vector<tga_fx_kayit>& liste, FMOD_CHANNEL* ch) {
+static void tga_fx_kanaldan_park_et(std::vector<tga_fx_kayit>& liste, HS_CHANNEL* ch) {
 	for (size_t i = 0; i < liste.size(); i++) {
 		if (!liste[i].dsp) continue;
 		tga_live_dsp_remove(liste[i].dsp);
@@ -571,7 +571,7 @@ static int tga_fx_set(std::vector<tga_fx_kayit>& liste, const tga_fx_hedef& hede
 	e.spec = spec;
 	memset(e.id, 0, sizeof(e.id));
 	if (kimlikli) strncpy(e.id, a[0].c_str(), 32);
-	if (e.tip == FMOD_DSP_TYPE_UNKNOWN) return -1;
+	if (e.tip == HS_DSP_TYPE_UNKNOWN) return -1;
 
 	/* With a live channel the DSP is built and attached now; without one the
 	record waits for play_ex, which builds it from the spec.
@@ -585,10 +585,10 @@ static int tga_fx_set(std::vector<tga_fx_kayit>& liste, const tga_fx_hedef& hede
 	ses sohbetinde oyun efekti akis kurulmadan once veriyor (gerekcesi
 	tga_sound.h push_memory icinde). */
 	if (tga_fx_hedef_var(hedef)) {
-		FMOD_DSP_TYPE tip = FMOD_DSP_TYPE_UNKNOWN;
-		FMOD_DSP* dsp = tga_fx_dsp_kur(a, b, tip);
+		HS_DSP_TYPE tip = HS_DSP_TYPE_UNKNOWN;
+		HS_DSP* dsp = tga_fx_dsp_kur(a, b, tip);
 		if (!dsp) return -1;
-		if (!tga_fx_takil(hedef, dsp)) { FMOD_DSP_Release(dsp); return -1; }
+		if (!tga_fx_takil(hedef, dsp)) { HS_DSP_Release(dsp); return -1; }
 		tga_fx_hedef_defter_ekle(hedef, dsp);
 		e.dsp = dsp;
 		e.tip = tip;

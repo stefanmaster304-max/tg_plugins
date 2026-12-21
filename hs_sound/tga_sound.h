@@ -88,41 +88,41 @@ static void tga_reset_stream_counts() {
  * birakiyor, yani omru tam olarak FMOD sesinin omru -- ki onemli olan bu,
  * cunku burada bir ses g_tga_pending uzerinden kendi tga_sound'undan uzun
  * yasayabiliyor. Bizim tarafta hicbir seyin ayakta kalmasi gerekmiyor. */
-static FMOD_RESULT F_CALL tga_dosya_ac(const char* ad, unsigned int* boyut,
+static HS_RESULT HS_CALL tga_dosya_ac(const char* ad, unsigned int* boyut,
 	void** tutamac, void* kullanici) {
 	tga_pack_base* pack = (tga_pack_base*)kullanici;
-	if (!pack || !ad || !boyut || !tutamac) return FMOD_ERR_FILE_NOTFOUND;
+	if (!pack || !ad || !boyut || !tutamac) return HS_ERR_FILE_NOTFOUND;
 	tga_pack_base::akis_kaynak* k = pack->akis_ac(ad);
-	if (!k) return FMOD_ERR_FILE_NOTFOUND;
+	if (!k) return HS_ERR_FILE_NOTFOUND;
 	*boyut = (unsigned int)k->boyut;
 	*tutamac = k;
-	return FMOD_OK;
+	return HS_OK;
 }
 
-static FMOD_RESULT F_CALL tga_dosya_kapat(void* tutamac, void*) {
+static HS_RESULT HS_CALL tga_dosya_kapat(void* tutamac, void*) {
 	delete (tga_pack_base::akis_kaynak*)tutamac;
-	return FMOD_OK;
+	return HS_OK;
 }
 
 /* FMOD konumu kendi takip ediyor degil -- okuma SIRALI, o yuzden konum
 kaynakta tutuluyor ve userseek onu tasiyor. */
 struct tga_akis_tutamac;
 
-static FMOD_RESULT F_CALL tga_dosya_oku(void* tutamac, void* arabellek,
+static HS_RESULT HS_CALL tga_dosya_oku(void* tutamac, void* arabellek,
 	unsigned int istenen, unsigned int* okunan, void*) {
 	tga_pack_base::akis_kaynak* k = (tga_pack_base::akis_kaynak*)tutamac;
-	if (!k || !okunan) return FMOD_ERR_INVALID_PARAM;
+	if (!k || !okunan) return HS_ERR_INVALID_PARAM;
 	*okunan = tga_akis_oku(k, k->konum, arabellek, istenen);
 	k->konum += *okunan;
-	if (*okunan < istenen) return FMOD_ERR_FILE_EOF;
-	return FMOD_OK;
+	if (*okunan < istenen) return HS_ERR_FILE_EOF;
+	return HS_OK;
 }
 
-static FMOD_RESULT F_CALL tga_dosya_ara(void* tutamac, unsigned int konum, void*) {
+static HS_RESULT HS_CALL tga_dosya_ara(void* tutamac, unsigned int konum, void*) {
 	tga_pack_base::akis_kaynak* k = (tga_pack_base::akis_kaynak*)tutamac;
-	if (!k) return FMOD_ERR_INVALID_PARAM;
+	if (!k) return HS_ERR_INVALID_PARAM;
 	k->konum = konum;
-	return FMOD_OK;
+	return HS_OK;
 }
 
 /* KAYDIRAN SESLERIN DEFTERI; gerekcesi tga_mikser.h'deki ikiziyle ayni
@@ -134,8 +134,8 @@ static void tga_kaydirma_kayit_sil(tga_sound* s);
 
 struct tga_sound {
 	int refcount;
-	FMOD_SOUND* snd;
-	FMOD_CHANNEL* channel;
+	HS_SOUND* snd;
+	HS_CHANNEL* channel;
 	std::string path;
 	double volume_db;
 	/* Shared with the DSP, which outlives this object when a channel is still
@@ -159,7 +159,7 @@ struct tga_sound {
 	/* LIVE PCM STREAM, for push_memory. Null until the game pushes the
 	first buffer; see tga_push.h for the ring and the prebuffer. */
 	tga_push_akis* akis = nullptr;
-	FMOD_DSP* dsp;
+	HS_DSP* dsp;
 	/* The engine generation these handles belong to; see g_tga_generation. */
 	unsigned int nesil;
 
@@ -240,7 +240,7 @@ struct tga_sound {
 			useropen'i cagiriyor ve kaynak oradan aciliyor; bu yolda bizim
 			tarafta ne tam okuma var ne tam sifre cozme. */
 			if (akis_mi(zorla_akis, etkin->boyut_tahmini(p))) {
-				FMOD_CREATESOUNDEXINFO ex{};
+				HS_CREATESOUNDEXINFO ex{};
 				ex.cbsize = sizeof(ex);
 				ex.fileuseropen = tga_dosya_ac;
 				ex.fileuserclose = tga_dosya_kapat;
@@ -258,8 +258,8 @@ struct tga_sound {
 						(unsigned int)((unsigned long long)g_tga_rate
 							* g_tga_coz_tampon_ms / 1000ull);
 				}
-				if (FMOD_System_CreateSound(g_tga_system, p.c_str(),
-					FMOD_LOOP_OFF | FMOD_2D | FMOD_CREATESTREAM, &ex, &snd) != FMOD_OK) {
+				if (HS_System_CreateSound(g_tga_system, p.c_str(),
+					HS_LOOP_OFF | HS_2D | HS_CREATESTREAM, &ex, &snd) != HS_OK) {
 					snd = nullptr;
 					return false;
 				}
@@ -271,10 +271,10 @@ struct tga_sound {
 			}
 			std::vector<char> bellek;
 			if (!etkin->oku(p, bellek) || bellek.empty()) return false;
-			FMOD_CREATESOUNDEXINFO ex{};
+			HS_CREATESOUNDEXINFO ex{};
 			ex.cbsize = sizeof(ex);
 			ex.length = (unsigned int)bellek.size();
-			/* FMOD_OPENMEMORY copies the buffer, so the decrypted bytes do not
+			/* HS_OPENMEMORY copies the buffer, so the decrypted bytes do not
 			have to outlive this call - which also means the plaintext is not
 			kept lying around for every loaded sound.
 
@@ -285,8 +285,8 @@ struct tga_sound {
 			g_tga_pending so a fade is not cut off. The buffer would die under
 			a streaming mixer thread. The copy costs one memcpy of COMPRESSED
 			bytes and removes the hazard. */
-			if (FMOD_System_CreateSound(g_tga_system, bellek.data(),
-				FMOD_LOOP_OFF | FMOD_2D | FMOD_OPENMEMORY, &ex, &snd) != FMOD_OK) {
+			if (HS_System_CreateSound(g_tga_system, bellek.data(),
+				HS_LOOP_OFF | HS_2D | HS_OPENMEMORY, &ex, &snd) != HS_OK) {
 				snd = nullptr;
 				return false;
 			}
@@ -304,9 +304,9 @@ struct tga_sound {
 			if (!ec) boyut = (unsigned long long)b;
 		}
 		const bool akit_l = akis_mi(zorla_akis, boyut);
-		if (FMOD_System_CreateSound(g_tga_system, p.c_str(),
-			FMOD_LOOP_OFF | FMOD_2D | (akit_l ? FMOD_CREATESTREAM : 0),
-			nullptr, &snd) != FMOD_OK) {
+		if (HS_System_CreateSound(g_tga_system, p.c_str(),
+			HS_LOOP_OFF | HS_2D | (akit_l ? HS_CREATESTREAM : 0),
+			nullptr, &snd) != HS_OK) {
 			snd = nullptr;
 			return false;
 		}
@@ -348,7 +348,7 @@ struct tga_sound {
 		if (!g_tga_system && !tga_engine_init()) return false;
 		tga_autopump();
 		close();
-		FMOD_CREATESOUNDEXINFO ex{};
+		HS_CREATESOUNDEXINFO ex{};
 		ex.cbsize = sizeof(ex);
 		/* A radio buffer big enough to ride out network jitter
 		without making station changes feel stuck: FMOD's file
@@ -359,23 +359,13 @@ struct tga_sound {
 				(unsigned int)((unsigned long long)g_tga_rate
 					* g_tga_coz_tampon_ms / 1000ull);
 		}
-		if (FMOD_System_CreateStream(g_tga_system, url.c_str(),
-			FMOD_LOOP_OFF | FMOD_2D | FMOD_CREATESTREAM,
-			&ex, &snd) != FMOD_OK || !snd) {
-			snd = nullptr;
-#if !defined(_WIN32)
-			/* FMOD's net codec has no TLS on this platform:
-			 * https stations refuse instantly. Fetch the
-			 * bytes with the system libcurl into a ring
-			 * buffer and let FMOD decode from there
-			 * (tga_net.h) -- same stream, same mixer. */
-			snd = tga_net_create_stream(g_tga_system, url,
-				ex.decodebuffersize);
-			if (!snd) return false;
-#else
-			return false;
-#endif
-		}
+		/* Radio transport is ours on every platform now: libcurl
+		 * (dlopen) off Windows, WinHTTP on Windows, into a bounded
+		 * ring the decoder reads through file callbacks. Same
+		 * stream, same mixer, bus/set_fx/HRTF all apply. */
+		snd = tga_net_create_stream(g_tga_system, url,
+			ex.decodebuffersize);
+		if (!snd) return false;
 		g_tga_akis_sayisi.fetch_add(1, std::memory_order_relaxed);
 		tga_akis_kaydet(snd);
 		path = url;
@@ -387,7 +377,7 @@ struct tga_sound {
 	hic cagirmiyor: baslatmak BURANIN isi. Gerekcesi ve on tamponlama
 	karari tga_push.h'de.
 
-	FMOD_OPENUSER + CREATESTREAM + LOOP_NORMAL: geri cagri surekli
+	HS_OPENUSER + CREATESTREAM + LOOP_NORMAL: geri cagri surekli
 	cagriliyor ve halkadan okuyor; halka bosalirsa sessizlik. Ses NORMAL
 	yoldan caliyor (play_ex), yani uzamsallastirici, bus ve efektler
 	aynen gecerli -- oyun bu sesin uzerine s.bus, set_position ve
@@ -428,20 +418,20 @@ struct tga_sound {
 			close();
 			tga_push_akis* a = new tga_push_akis();
 			a->kur(oran, kanal);
-			FMOD_CREATESOUNDEXINFO ex{};
+			HS_CREATESOUNDEXINFO ex{};
 			ex.cbsize = sizeof(ex);
 			ex.numchannels = kanal;
 			ex.defaultfrequency = oran;
-			ex.format = FMOD_SOUND_FORMAT_PCM16;
+			ex.format = HS_SOUND_FORMAT_PCM16;
 			ex.decodebuffersize = (unsigned int)(oran / 20);
 			ex.length = (unsigned int)(oran * kanal * 2);
 			ex.pcmreadcallback = tga_push_read_cb;
 			ex.pcmsetposcallback = tga_push_setpos_cb;
 			ex.userdata = a;
-			FMOD_SOUND* ns = nullptr;
-			if (FMOD_System_CreateSound(g_tga_system, nullptr,
-				FMOD_OPENUSER | FMOD_CREATESTREAM | FMOD_LOOP_NORMAL | FMOD_2D,
-				&ex, &ns) != FMOD_OK || !ns) {
+			HS_SOUND* ns = nullptr;
+			if (HS_System_CreateSound(g_tga_system, nullptr,
+				HS_OPENUSER | HS_CREATESTREAM | HS_LOOP_NORMAL | HS_2D,
+				&ex, &ns) != HS_OK || !ns) {
 				delete a;
 				return false;
 			}
@@ -465,8 +455,8 @@ struct tga_sound {
 		} else if (channel) {
 			/* Kanal bir sekilde bittiyse (FMOD kanal hirsizligi) yeniden
 			basliyor: akis canli, susmasi icin sebep yok. */
-			FMOD_BOOL caliyor = 0;
-			if (FMOD_Channel_IsPlaying(channel, &caliyor) != FMOD_OK || !caliyor) play_ex(true);
+			HS_BOOL caliyor = 0;
+			if (HS_Channel_IsPlaying(channel, &caliyor) != HS_OK || !caliyor) play_ex(true);
 		} else {
 			play_ex(true);
 		}
@@ -492,8 +482,8 @@ struct tga_sound {
 		/* A sound that is already playing moves, so set_mixer works before
 		and after play(). Detaching (null) puts it back on its own bus. */
 		if (channel && !olu()) {
-			FMOD_CHANNELGROUP* grup = mikser ? mikser->grup_al() : tga_bus_group(bus);
-			if (grup) FMOD_Channel_SetChannelGroup(channel, grup);
+			HS_CHANNELGROUP* grup = mikser ? mikser->grup_al() : tga_bus_group(bus);
+			if (grup) HS_Channel_SetChannelGroup(channel, grup);
 		}
 		return true;
 	}
@@ -504,7 +494,7 @@ struct tga_sound {
 		close estaciona o seu depois; quem drena ele e a proxima chamada
 		de play/load/close -- ou o shutdown, que forca. */
 		tga_autopump();
-		/* FMOD_System_Close invalidates every sound and channel the system
+		/* HS_System_Close invalidates every sound and channel the system
 		owns, so once the engine is gone these handles dangle and must be
 		dropped WITHOUT calling FMOD. Measured: a sound still loaded at
 		shutdown threw a system exception here when the script released its
@@ -530,7 +520,7 @@ struct tga_sound {
 		/* SEM drenagem por chamada aqui -- era a cara: fechar 800 sons
 		num loop custava 1936 ms de thread do jogo, porque cada close
 		varria uma fila que crescia a cada close (~640 mil chamadas a
-		FMOD_Channel_IsPlaying). O autobombeamento no topo desta funcao
+		HS_Channel_IsPlaying). O autobombeamento no topo desta funcao
 		e limitado por tempo (16 ms), nao por close, entao esse custo nao
 		volta; este som entra na fila abaixo e sai numa drenagem seguinte. */
 		/* !!! SIRA ONEMLI !!! Mikser ipligi halkayi SESIN userdata'sindan
@@ -540,14 +530,14 @@ struct tga_sound {
 		calan bir kanalin altindan tampon cekilmis olurdu -- DSP'leri
 		kanalla park etme kuralinin aynisi. */
 		if (akis) {
-			if (snd) FMOD_Sound_SetUserData(snd, nullptr);
+			if (snd) HS_Sound_SetUserData(snd, nullptr);
 			delete akis;
 			akis = nullptr;
 		}
 		if (channel) {
 			/* Fade the channel exactly as stop() does, then hand the sound to
 			the pending list so the fade is not cut off by its release. */
-			FMOD_CHANNEL* ch = channel;
+			HS_CHANNEL* ch = channel;
 			stop();
 			if (snd) {
 				tga_akis_sil(snd);
@@ -558,8 +548,8 @@ struct tga_sound {
 		/* Kanal yoksa dogrudan birakiliyor -- ve defterden DE dusuyor, yoksa
 		saglik yoklamasi birakilmis bir isaretciyi okur. Ustteki yol (kanal
 		varken) zaten pending'e verirken siliyor. */
-		if (snd) { tga_akis_sil(snd); FMOD_Sound_Release(snd); snd = nullptr; }
-		if (dsp) { tga_live_dsp_remove(dsp); FMOD_DSP_Release(dsp); dsp = nullptr; }
+		if (snd) { tga_akis_sil(snd); HS_Sound_Release(snd); snd = nullptr; }
+		if (dsp) { tga_live_dsp_remove(dsp); HS_DSP_Release(dsp); dsp = nullptr; }
 		tga_sim_detach(space);
 		path.clear();
 		/* A held seek belongs to the file that is going away: its timeline is
@@ -580,7 +570,7 @@ struct tga_sound {
 	The game's ambiences call play_looped and it was a stub that played once -
 	heard at once: "surekli calmasi gereken sesler 1 kez calip kapaniyor".
 
-	FMOD_LOOP_NORMAL with a loop count of -1 is an endless loop. It is applied
+	HS_LOOP_NORMAL with a loop count of -1 is an endless loop. It is applied
 	in the same paused window as the spatialiser, and for the same reason: a
 	mode set after unpausing arrives a block or more late, by which time the
 	mixer has already decided what to do at the end of the sound. */
@@ -629,22 +619,22 @@ struct tga_sound {
 		the same reason it starts in its bus group: a channel that begins
 		elsewhere and is moved afterwards plays its first blocks with the
 		wrong gain. */
-		FMOD_CHANNELGROUP* grup = mikser ? mikser->grup_al() : tga_bus_group(bus);
-		if (FMOD_System_PlaySound(g_tga_system, snd, grup, true, &channel) != FMOD_OK) {
+		HS_CHANNELGROUP* grup = mikser ? mikser->grup_al() : tga_bus_group(bus);
+		if (HS_System_PlaySound(g_tga_system, snd, grup, true, &channel) != HS_OK) {
 			channel = nullptr;
 			return false;
 		}
 		/* Before anything else that depends on how the channel ends. */
 		if (dongu) {
-			FMOD_Channel_SetMode(channel, FMOD_LOOP_NORMAL);
-			FMOD_Channel_SetLoopCount(channel, -1);
+			HS_Channel_SetMode(channel, HS_LOOP_NORMAL);
+			HS_Channel_SetLoopCount(channel, -1);
 		} else {
-			FMOD_Channel_SetMode(channel, FMOD_LOOP_OFF);
+			HS_Channel_SetMode(channel, HS_LOOP_OFF);
 		}
-		FMOD_Channel_SetVolume(channel, tga_db_to_linear(volume_db));
+		HS_Channel_SetVolume(channel, tga_db_to_linear(volume_db));
 		/* Ramp enabled: FMOD interpolates the gain over the first block rather
 		than applying it as a step. */
-		FMOD_Channel_SetVolumeRamp(channel, 1);
+		HS_Channel_SetVolumeRamp(channel, 1);
 		/* THE CHANNEL IS NOT FRESH, IT IS RECYCLED. It comes from FMOD's pool
 		and can still carry the mix matrix the PREVIOUS sound installed on it;
 		pan_uygula() would not undo that, because pan_matris is per object and
@@ -677,8 +667,8 @@ struct tga_sound {
 		request for THIS start, and leaving it set would silently move every
 		later replay of the same sound to the same spot. */
 		if (bekleyen_seek_ms >= 0.0) {
-			FMOD_Channel_SetPosition(channel,
-				(unsigned int)bekleyen_seek_ms, FMOD_TIMEUNIT_MS);
+			HS_Channel_SetPosition(channel,
+				(unsigned int)bekleyen_seek_ms, HS_TIMEUNIT_MS);
 			bekleyen_seek_ms = -1.0;
 		}
 		/* EFEKTLER DE BURADA, HALA DURAKLATILMISKEN. Iki gerekce, ikisi de
@@ -688,7 +678,7 @@ struct tga_sound {
 		yazili olan tam bu. Ustune oyun efektleri play'den ONCE veriyor
 		(sound_pool.nvgt:166), yani kurulacak yer zaten burasi. */
 		tga_fx_kanala_kur(fx, channel);
-		return FMOD_Channel_SetPaused(channel, false) == FMOD_OK;
+		return HS_Channel_SetPaused(channel, false) == HS_OK;
 	}
 
 	/* Fade length for a click-free stop.
@@ -696,7 +686,7 @@ struct tga_sound {
 	MEASURED: without it, stopping mid-waveform produced a step of 0.4754 to
 	zero, where the signal's own largest legitimate per-sample change was
 	0.0484 - ten times the legitimate maximum, and the user heard it as a pop
-	on every stop. FMOD_Channel_Stop ends the channel on a block boundary
+	on every stop. HS_Channel_Stop ends the channel on a block boundary
 	wherever the waveform happens to be; nothing about SetVolumeRamp helps,
 	because the volume never changed - the signal simply ceased.
 	
@@ -735,7 +725,7 @@ struct tga_sound {
 	int kaynak_kanal_sayisi() const {
 		if (!snd) return 2;
 		int ks = 0;
-		if (FMOD_Sound_GetFormat(snd, nullptr, nullptr, &ks, nullptr) == FMOD_OK
+		if (HS_Sound_GetFormat(snd, nullptr, nullptr, &ks, nullptr) == HS_OK
 			&& ks > 0)
 			return ks;
 		return 2;
@@ -801,7 +791,7 @@ struct tga_sound {
 	static const int STOP_TAM = 0;        /* fade points + delay (normal) */
 	static const int STOP_SADECE_FADE = 1;
 	static const int STOP_SADECE_DELAY = 2;
-	static const int STOP_DUZ = 3;        /* plain FMOD_Channel_Stop */
+	static const int STOP_DUZ = 3;        /* plain HS_Channel_Stop */
 	/* The ORIGINAL behaviour, fade points plus SetDelay, kept selectable so the
 	defect can be demonstrated side by side with the fix - by ear as well as by
 	measurement. Nothing but a probe may select it. */
@@ -827,17 +817,17 @@ struct tga_sound {
 		true okunur (king aynisini yapiyor, king_sound.h:1145). */
 		kaydirmalari_iptal();
 		if (g_tga_stop_mod == STOP_DUZ) {
-			FMOD_Channel_Stop(channel);
+			HS_Channel_Stop(channel);
 		} else if (g_tga_rate > 0 &&
-			FMOD_Channel_GetDSPClock(channel, nullptr, &parentclock) == FMOD_OK) {
+			HS_Channel_GetDSPClock(channel, nullptr, &parentclock) == HS_OK) {
 			const unsigned long long n =
 				(unsigned long long)g_tga_rate * (unsigned long long)STOP_FADE_MS / 1000ULL;
 			/* Fade points and the delay both run on the PARENT clock. */
 			if (g_tga_stop_mod != STOP_SADECE_DELAY) {
-				FMOD_Channel_AddFadePoint(channel, parentclock, 1.0f);
-				FMOD_Channel_AddFadePoint(channel, parentclock + n, 0.0f);
+				HS_Channel_AddFadePoint(channel, parentclock, 1.0f);
+				HS_Channel_AddFadePoint(channel, parentclock + n, 0.0f);
 			}
-			/* The stop is NOT scheduled with FMOD_Channel_SetDelay. Doing
+			/* The stop is NOT scheduled with HS_Channel_SetDelay. Doing
 			that shifted the output of every other channel by 32 samples -
 			see the note on tga_pending_release::dur_saati for the
 			measurement that isolated it. The drain stops this channel once
@@ -846,12 +836,12 @@ struct tga_sound {
 
 			Mode 2 keeps the old call so the defect stays reproducible. */
 			if (g_tga_stop_mod == STOP_SADECE_DELAY || g_tga_stop_mod == STOP_ESKI) {
-				FMOD_Channel_SetDelay(channel, 0, parentclock + n, true);
+				HS_Channel_SetDelay(channel, 0, parentclock + n, true);
 			} else {
 				dur_saati = parentclock + n;
 			}
 		} else {
-			FMOD_Channel_Stop(channel);
+			HS_Channel_Stop(channel);
 		}
 		/* The handle is dropped now even though the channel finishes its fade:
 		FMOD owns the rest. playing therefore reports false immediately, which
@@ -895,7 +885,7 @@ struct tga_sound {
 	every audibility boundary crossing in the game.
 
 	Written as the plainest possible implementation ON PURPOSE, so it can be
-	measured before it is designed. FMOD_Channel_SetDelay looked just as
+	measured before it is designed. HS_Channel_SetDelay looked just as
 	harmless and turned out to shift every other channel's output by 32
 	samples; assuming SetPaused is clean because it reads clean would be the
 	same mistake twice. The measurement is 14_duraklatma. */
@@ -921,7 +911,7 @@ struct tga_sound {
 		if (paused()) return true;
 		unsigned long long parentclock = 0;
 		if (g_tga_rate > 0 &&
-			FMOD_Channel_GetDSPClock(channel, nullptr, &parentclock) == FMOD_OK) {
+			HS_Channel_GetDSPClock(channel, nullptr, &parentclock) == HS_OK) {
 			/* DURAKLATMA FADE'I STOP'TAN AYRI VE OLCULEBILIR: duraklatma
 			sirasinda kanal fade boyunca calmaya devam ediyor, yani bildirilen
 			konum o kadar ilerliyor. king referans testi 01 "duraklatilmis
@@ -931,9 +921,9 @@ struct tga_sound {
 			degeri degistirip ayni kosumda karsilastirabiliyor. */
 			const unsigned long long n =
 				(unsigned long long)g_tga_rate * (unsigned long long)g_tga_pause_fade_ms / 1000ULL;
-			FMOD_Channel_RemoveFadePoints(channel, 0, (unsigned long long)-1);
-			FMOD_Channel_AddFadePoint(channel, parentclock, 1.0f);
-			if (n) FMOD_Channel_AddFadePoint(channel, parentclock + n, 0.0f);
+			HS_Channel_RemoveFadePoints(channel, 0, (unsigned long long)-1);
+			HS_Channel_AddFadePoint(channel, parentclock, 1.0f);
+			if (n) HS_Channel_AddFadePoint(channel, parentclock + n, 0.0f);
 			/* The pause itself waits for the fade. Until then the channel is
 			still running, which is what makes the fade audible at all. */
 			tga_pause_iptal(channel);
@@ -949,7 +939,7 @@ struct tga_sound {
 			duraklatma_bekliyor = true;
 			return true;
 		}
-		if (FMOD_Channel_SetPaused(channel, true) != FMOD_OK) return false;
+		if (HS_Channel_SetPaused(channel, true) != HS_OK) return false;
 		duraklatma_bekliyor = true;
 		return true;
 	}
@@ -961,15 +951,15 @@ struct tga_sound {
 		the stale entry came due. */
 		tga_pause_iptal(channel);
 		duraklatma_bekliyor = false;
-		if (FMOD_Channel_SetPaused(channel, false) != FMOD_OK) return false;
+		if (HS_Channel_SetPaused(channel, false) != HS_OK) return false;
 		unsigned long long parentclock = 0;
 		if (g_tga_rate > 0 &&
-			FMOD_Channel_GetDSPClock(channel, nullptr, &parentclock) == FMOD_OK) {
+			HS_Channel_GetDSPClock(channel, nullptr, &parentclock) == HS_OK) {
 			const unsigned long long n =
 				(unsigned long long)g_tga_rate * (unsigned long long)STOP_FADE_MS / 1000ULL;
-			FMOD_Channel_RemoveFadePoints(channel, 0, (unsigned long long)-1);
-			FMOD_Channel_AddFadePoint(channel, parentclock, 0.0f);
-			FMOD_Channel_AddFadePoint(channel, parentclock + n, 1.0f);
+			HS_Channel_RemoveFadePoints(channel, 0, (unsigned long long)-1);
+			HS_Channel_AddFadePoint(channel, parentclock, 0.0f);
+			HS_Channel_AddFadePoint(channel, parentclock + n, 1.0f);
 		}
 		return true;
 	}
@@ -978,8 +968,8 @@ struct tga_sound {
 		tga_pause_vadesi_gelenler();
 		if (olu() || !channel) return false;
 		if (duraklatma_bekliyor) return true;
-		FMOD_BOOL p = 0;
-		if (FMOD_Channel_GetPaused(channel, &p) != FMOD_OK) return false;
+		HS_BOOL p = 0;
+		if (HS_Channel_GetPaused(channel, &p) != HS_OK) return false;
 		return p != 0;
 	}
 
@@ -995,7 +985,7 @@ struct tga_sound {
 	the engine BELIEVES rather than what it does: after the channel dies, or
 	if the mode is changed by another route, the field keeps reporting the
 	old answer. The channel mode is the single source of truth, exactly as
-	playing() reads FMOD_Channel_IsPlaying rather than a "started" flag.
+	playing() reads HS_Channel_IsPlaying rather than a "started" flag.
 
 	WHY THE GAME ASKED FOR IT (user request 2026-10-16, while wiring the
 	low-health sound): a script had no way to measure that a looping sound is
@@ -1005,16 +995,16 @@ struct tga_sound {
 	something else". */
 	bool looping() const {
 		if (olu() || !channel) return false;
-		FMOD_MODE mod = 0;
-		if (FMOD_Channel_GetMode(channel, &mod) != FMOD_OK) return false;
-		return (mod & FMOD_LOOP_NORMAL) != 0;
+		HS_MODE mod = 0;
+		if (HS_Channel_GetMode(channel, &mod) != HS_OK) return false;
+		return (mod & HS_LOOP_NORMAL) != 0;
 	}
 
 	bool playing() const {
 		tga_pause_vadesi_gelenler();
 		if (olu() || !channel) return false;
-		FMOD_BOOL p = 0;
-		if (FMOD_Channel_IsPlaying(channel, &p) != FMOD_OK) return false;
+		HS_BOOL p = 0;
+		if (HS_Channel_IsPlaying(channel, &p) != HS_OK) return false;
 		if (!p) return false;
 		/* A paused channel is still "playing" to FMOD - it holds its voice and
 		its position. To a script it is not, and the game gates on exactly this
@@ -1022,15 +1012,15 @@ struct tga_sound {
 		false. Reporting true for a paused sound would make that gate never
 		open, so a source that went out of range would never come back. */
 		if (duraklatma_bekliyor) return false;
-		FMOD_BOOL d = 0;
-		if (FMOD_Channel_GetPaused(channel, &d) == FMOD_OK && d) return false;
+		HS_BOOL d = 0;
+		if (HS_Channel_GetPaused(channel, &d) == HS_OK && d) return false;
 		return true;
 	}
 
 	double length() const {
 		if (olu() || !snd) return 0.0;
 		unsigned int ms = 0;
-		if (FMOD_Sound_GetLength(snd, &ms, FMOD_TIMEUNIT_MS) != FMOD_OK) return 0.0;
+		if (HS_Sound_GetLength(snd, &ms, HS_TIMEUNIT_MS) != HS_OK) return 0.0;
 		return (double)ms;
 	}
 
@@ -1063,10 +1053,10 @@ struct tga_sound {
 		tga_pause_vadesi_gelenler();
 		if (olu() || !channel) return 0.0;
 		unsigned int ms = 0;
-		if (FMOD_Channel_GetPosition(channel, &ms, FMOD_TIMEUNIT_MS) != FMOD_OK) return 0.0;
-		FMOD_BOOL p = 0;
+		if (HS_Channel_GetPosition(channel, &ms, HS_TIMEUNIT_MS) != HS_OK) return 0.0;
+		HS_BOOL p = 0;
 		const bool duruyor = duraklatma_bekliyor ||
-			(FMOD_Channel_GetPaused(channel, &p) == FMOD_OK && p != 0);
+			(HS_Channel_GetPaused(channel, &p) == HS_OK && p != 0);
 		if (!duruyor) { duraklatma_konumu = -1.0; return (double)ms; }
 		if (duraklatma_konumu < 0.0) duraklatma_konumu = (double)ms;
 		return duraklatma_konumu;
@@ -1077,7 +1067,7 @@ struct tga_sound {
 	The unit is the whole decision here and it is not free to pick: king's is
 	milliseconds and says so in the parameter name (king_sound.h:1218,
 	"seek(float position_ms)"), legacy registers seek_in_milliseconds, and our
-	own position()/length() are FMOD_TIMEUNIT_MS. A seek in seconds would read
+	own position()/length() are HS_TIMEUNIT_MS. A seek in seconds would read
 	back through position() as a thousandfold error, and the game computes the
 	offset it wants by SUBTRACTING timestamps - so the two have to agree.
 
@@ -1127,8 +1117,8 @@ struct tga_sound {
 		/* Duraklatilmisken yapilan seek mandali bosaltiyor, yoksa konum
 		duraklatma boyunca eski yeri bildirmeye devam ederdi. */
 		duraklatma_konumu = -1.0;
-		return FMOD_Channel_SetPosition(channel,
-			(unsigned int)ms, FMOD_TIMEUNIT_MS) == FMOD_OK;
+		return HS_Channel_SetPosition(channel,
+			(unsigned int)ms, HS_TIMEUNIT_MS) == HS_OK;
 	}
 
 	/* CLAMPED to -100..0, which is what the game expects and what keeps this
@@ -1147,7 +1137,7 @@ struct tga_sound {
 		if (db < -100.0) db = -100.0;
 		if (db > 0.0) db = 0.0;
 		volume_db = db;
-		if (!olu() && channel) FMOD_Channel_SetVolume(channel, tga_db_to_linear(db));
+		if (!olu() && channel) HS_Channel_SetVolume(channel, tga_db_to_linear(db));
 	}
 	/* The game writes a position; nothing here smooths or filters it. The
 	DSP reads the snapshot every mixer block, which is where interpolation
@@ -1155,7 +1145,7 @@ struct tga_sound {
 	game: a walk past a source ticked the sound pool 636 times and reached
 	the engine 19 times, once per footstep). */
 	/* Pan goes into the space snapshot, where the DSP picks it up and rotates
-	the direction with it. FMOD_Channel_SetPan is never called: it would run
+	the direction with it. HS_Channel_SetPan is never called: it would run
 	after this engine's DSP and apply a stereo pan law on top of a finished
 	binaural image, which is what king does to every 3D sound and what legacy
 	avoids by never running both paths at once. */
@@ -1184,7 +1174,7 @@ struct tga_sound {
 	while it was still unpositioned would otherwise stay on the channel. */
 	/* Writes the stored pitch to the channel.
 
-	FMOD_Channel_SetPitch is what king used, and it is used here FIRST on
+	HS_Channel_SetPitch is what king used, and it is used here FIRST on
 	purpose: the game's comment blames "the SetPitch call itself" for a
 	discontinuity measured at 75 times the median, and the only way that claim
 	becomes an answer rather than a belief is to run the same call and measure.
@@ -1202,14 +1192,14 @@ struct tga_sound {
 	gercek bir yuzde ya da 0 sentineli (asagidaki set_pitch notu). */
 	void pitch_uygula() {
 		if (!channel) return;
-		FMOD_Channel_SetPitch(channel, pitch_kirp(oyun_pitch) * 0.01f);
+		HS_Channel_SetPitch(channel, pitch_kirp(oyun_pitch) * 0.01f);
 	}
 
 	void pan_uygula() {
 		if (olu() || !channel) return;
 
 		/* A positioned sound pans through its DIRECTION, so the channel must be
-		left alone entirely. NOT set to centre: FMOD_Channel_SetPan(0) was
+		left alone entirely. NOT set to centre: HS_Channel_SetPan(0) was
 		measured to cost 3 dB (1/sqrt(2) on both channels, equal-power law), so
 		"zeroing" the panner quietly attenuates every spatialised sound - which
 		is exactly what king does to all of them. */
@@ -1248,12 +1238,12 @@ struct tga_sound {
 		const int kanal_sayisi = kaynak_kanal_sayisi();
 		if (kanal_sayisi >= 2) {
 			float m[4] = { gl, 0.0f, 0.0f, gr };
-			FMOD_Channel_SetMixMatrix(channel, m, 2, 2, 0);
+			HS_Channel_SetMixMatrix(channel, m, 2, 2, 0);
 		} else {
 			/* Mono source: both output channels come from the single input, so
 			the law applies to the output levels directly. */
 			float m[2] = { gl, gr };
-			FMOD_Channel_SetMixMatrix(channel, m, 2, 1, 0);
+			HS_Channel_SetMixMatrix(channel, m, 2, 1, 0);
 		}
 		pan_matris = true;
 	}
@@ -1287,8 +1277,8 @@ struct tga_sound {
 		/* The source file's channel count picks the chain: the DSP's own
 		input is always two channels (FMOD upmixes mono), so it cannot tell. */
 		if (!tga_dsp_create(&dsp, space, kaynak_kanal_sayisi())) { dsp = nullptr; return; }
-		if (FMOD_Channel_AddDSP(channel, 0, dsp) != FMOD_OK) {
-			FMOD_DSP_Release(dsp);
+		if (HS_Channel_AddDSP(channel, 0, dsp) != HS_OK) {
+			HS_DSP_Release(dsp);
 			dsp = nullptr;
 			return;
 		}
@@ -1389,7 +1379,7 @@ struct tga_sound {
 		if (olu() || !channel) { kaydirmalari_iptal(); return false; }
 		if (vol_kay.aktif) {
 			volume_db = vol_kay.ilerlet();
-			FMOD_Channel_SetVolume(channel, tga_db_to_linear(volume_db));
+			HS_Channel_SetVolume(channel, tga_db_to_linear(volume_db));
 		}
 		if (pitch_kay.aktif) {
 			oyun_pitch = (float)pitch_kay.ilerlet();

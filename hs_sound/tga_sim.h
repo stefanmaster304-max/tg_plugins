@@ -79,7 +79,8 @@
 
 #pragma once
 #include <phonon.h>
-#include <fmod.h>
+#define HS_CORE_WITH_SDL3
+#include "core/hs_core.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -138,7 +139,7 @@ struct tga_sim_entry {
 	std::shared_ptr<tga_space_snapshot> space;
 	/* The channel the spatialiser sits on. FMOD channel handles are checked
 	handles, so a dead one answers with an error rather than crashing. */
-	FMOD_CHANNEL* ch = nullptr;
+	HS_CHANNEL* ch = nullptr;
 	/* Valid while registered: a sound leaves the registry (stop, close,
 	engine shutdown) before it can be deleted. */
 	const tga_sound* ses = nullptr;
@@ -478,7 +479,7 @@ static void tga_yeni_threadler_dusuk(const std::vector<DWORD>& once) {
 	tga_thread_kimlikleri(sonra);
 	for (size_t i = 0; i < sonra.size(); i++) {
 		if (std::find(once.begin(), once.end(), sonra[i]) != once.end()) continue;
-		HANDLE t = OpenThread(THREAD_SET_LIMITED_INFORMATION, FALSE, sonra[i]);
+		HANDLE t = OpenThread(THREAD_SET_LIMITED_INFORMATION, false, sonra[i]);
 		if (!t) continue;
 		SetThreadPriority(t, THREAD_PRIORITY_BELOW_NORMAL);
 		CloseHandle(t);
@@ -1114,7 +1115,7 @@ static void tga_dsim_hazirla(tga_space_snapshot* sp);
 has a live channel - still paused when play() is the caller. Costs a push,
 and in steam mode the one-ray prime of its direct values (tga_dsim_hazirla),
 so its first block is already occluded. */
-static void tga_sim_attach(const std::shared_ptr<tga_space_snapshot>& sp, FMOD_CHANNEL* ch, const tga_sound* ses) {
+static void tga_sim_attach(const std::shared_ptr<tga_space_snapshot>& sp, HS_CHANNEL* ch, const tga_sound* ses) {
 	if (!sp || sp->sim_reg >= 0) return;
 	sp->sim_reg = (int)g_tga_sim_reg.size();
 	tga_sim_entry e;
@@ -1227,10 +1228,10 @@ static void tga_sim_select(bool on) {
 		keeps its spatialiser until the script stops, replays or closes it,
 		and a paused one keeps its channel - neither may hold a slot a playing
 		sound could use. Their reflections ring out in the pool. */
-		FMOD_BOOL playing = 0, paused = 0;
+		HS_BOOL playing = 0, paused = 0;
 		if (!tga_sim_diegetik(e.space->bus.load(std::memory_order_relaxed))
-			|| !e.ch || FMOD_Channel_IsPlaying(e.ch, &playing) != FMOD_OK || !playing
-			|| FMOD_Channel_GetPaused(e.ch, &paused) != FMOD_OK || paused) {
+			|| !e.ch || HS_Channel_IsPlaying(e.ch, &playing) != HS_OK || !playing
+			|| HS_Channel_GetPaused(e.ch, &paused) != HS_OK || paused) {
 			e.d2 = INFINITY;
 			continue;
 		}
@@ -1717,7 +1718,7 @@ static void tga_sim_start() {
 	if (g_tga_reflections.load(std::memory_order_relaxed)) tga_sim_build();
 }
 
-/* Called before tga_scene_release_phonon, after FMOD_System_Close: nothing
+/* Called before tga_scene_release_phonon, after HS_System_Close: nothing
 simulates or mixes while everything goes. */
 static void tga_dsim_teardown();
 static std::atomic<tga_sim_kurulum*> g_tga_yk_hazir{nullptr};
@@ -1741,21 +1742,50 @@ static void tga_sim_stop() {
 }
 
 /* A PROCESS THAT EXITS WITH THE ENGINE STILL UP. A game may call exit()
-without tga_engine_shutdown, and a joinable std::thread destroyed by the
-static destructors calls std::terminate - a crash on every such exit. By then
-(ExitProcess, DLL detach) Windows has already ended the thread, and joining
-under the loader lock is a deadlock hazard, so the guard detaches instead.
-THIS COVERS PROCESS EXIT ONLY. A FreeLibrary of the plugin with the engine
-still up is not covered: the thread would still be running code that is
-being unmapped. NVGT never unloads a plugin before exit, and
-tga_engine_shutdown joins the thread properly. */
+without tga_engine_shutdown. The workers must be STOPPED AND JOINED here,
+not detached: measured 2026-12-21, detaching left the worker waiting on
+g_tga_isci_cv while the static destructors destroyed that condition
+variable, and pthread_cond_destroy then blocked forever - the process
+never exited (scene built + one tga_update was enough; the robot's
+850 s shutdown hang). The HRTF profile worker had the same class of bug
+the other way: still joinable at exit, its destructor called
+std::terminate (measured abort after a SOFA profile load).
+Order matters: reflection thread first (it holds the gate the worker's
+source jobs take), then the worker (queued jobs run out: scene builds
+and releases are bounded), then the HRTF loader (pending request
+dropped, current load finishes). All three objects and their mutexes
+are declared before this guard, so they are destroyed after it.
+THIS COVERS PROCESS EXIT ONLY. A FreeLibrary of the plugin with the
+engine still up is not covered: joining under the loader lock can
+deadlock against a worker needing that lock to leave, and detaching
+would leave it running code that is being unmapped. NVGT never unloads
+a plugin before exit, and tga_engine_shutdown joins everything
+properly; that shutdown is the contract for unloading. */
 struct tga_sim_exit_guard {
 	~tga_sim_exit_guard() {
+		const std::thread::id self = std::this_thread::get_id();
 		if (g_tga_sim_thread.joinable()) {
 			g_tga_sim_quit.store(true, std::memory_order_release);
-			g_tga_sim_thread.detach();
+			tga_sim_wake();
+			if (g_tga_sim_thread.get_id() == self)
+				g_tga_sim_thread.detach();
+			else
+				g_tga_sim_thread.join();
 		}
-		if (g_tga_isci.joinable()) g_tga_isci.detach();
+		if (g_tga_isci.joinable() && g_tga_isci.get_id() == self)
+			g_tga_isci.detach();
+		else
+			tga_isci_bitir();
+		if (g_tga_hrtf_worker.joinable()) {
+			{
+				std::lock_guard<std::mutex> lk(g_tga_hrtf_mu);
+				g_tga_hrtf_has_pending = false;
+			}
+			if (g_tga_hrtf_worker.get_id() == self)
+				g_tga_hrtf_worker.detach();
+			else
+				g_tga_hrtf_worker.join();
+		}
 	}
 };
 static tga_sim_exit_guard g_tga_sim_exit_guard;
@@ -2343,10 +2373,10 @@ static void tga_dsim_update(float k) {
 		const float x = sp->x.load(std::memory_order_relaxed);
 		const float y = sp->y.load(std::memory_order_relaxed);
 		const float z = sp->z.load(std::memory_order_relaxed);
-		FMOD_BOOL playing = 0, paused = 0;
+		HS_BOOL playing = 0, paused = 0;
 		bool ister = tga_sim_diegetik(sp->bus.load(std::memory_order_relaxed))
-			&& e.ch && FMOD_Channel_IsPlaying(e.ch, &playing) == FMOD_OK && playing
-			&& FMOD_Channel_GetPaused(e.ch, &paused) == FMOD_OK && !paused
+			&& e.ch && HS_Channel_IsPlaying(e.ch, &playing) == HS_OK && playing
+			&& HS_Channel_GetPaused(e.ch, &paused) == HS_OK && !paused
 			&& std::isfinite(x) && std::isfinite(y) && std::isfinite(z)
 			&& tga_attenuation_for(x, y, z, sp->volume_step.load(std::memory_order_relaxed)) > 0.0f;
 		e.d_ister = ister;

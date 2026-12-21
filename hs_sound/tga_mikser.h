@@ -159,7 +159,7 @@ static void tga_mikser_kay_sil(tga_mixer* m);
 
 struct tga_mixer {
 	int ref = 1;
-	FMOD_CHANNELGROUP* grup = nullptr;
+	HS_CHANNELGROUP* grup = nullptr;
 	/* Which engine generation built `grup`. FMOD releases every group with
 	the system, so after a restart the pointer dangles and releasing it would
 	be worse than leaking it - the bus table keys on the same counter for the
@@ -184,7 +184,7 @@ struct tga_mixer {
 	Efekt zincirinden AYRI, cunku set_fx("") butun zinciri temizliyor ve
 	yankinin onunla gitmesi sozlesmeye aykiri olurdu: referans testi 12
 	zinciri temizliyor, 11 yankiyi ayri yonetiyor. */
-	FMOD_DSP* yanki = nullptr;
+	HS_DSP* yanki = nullptr;
 	bool yanki_sfx = false;
 	/* FMOD'a verilen IR blob'u YASAMAYA DEVAM ETMELI. */
 	std::vector<short> ir;
@@ -240,16 +240,16 @@ struct tga_mixer {
 			yanki_sfx = false;
 			ir.clear();
 		}
-		if (taze && grup) FMOD_ChannelGroup_Release(grup);
+		if (taze && grup) HS_ChannelGroup_Release(grup);
 		grup = nullptr;
 	}
 
 	void dugmeleri_yaz() {
 		if (!grup) return;
-		FMOD_ChannelGroup_SetVolume(grup, tga_mik_db_lin(volume_db));
+		HS_ChannelGroup_SetVolume(grup, tga_mik_db_lin(volume_db));
 		float p = pitch / 100.0f;
 		if (p < 0.01f) p = 0.01f;
-		FMOD_ChannelGroup_SetPitch(grup, p);
+		HS_ChannelGroup_SetPitch(grup, p);
 		/* !!! PAN 0 ISE DOKUNULMUYOR, VE BU OLCULDU !!! SetPan bir karistirma
 		matrisi kuruyor ve FMOD'un pan yasasi stereo bir sinyali merkezde
 		heriki kanaldan 1/sqrt(2) ile geciriyor: notr bir miksere girmek sesi
@@ -262,7 +262,7 @@ struct tga_mixer {
 			float pn = pan / 100.0f;
 			if (pn < -1.0f) pn = -1.0f;
 			if (pn > 1.0f) pn = 1.0f;
-			FMOD_ChannelGroup_SetPan(grup, pn);
+			HS_ChannelGroup_SetPan(grup, pn);
 		}
 	}
 
@@ -279,14 +279,14 @@ struct tga_mixer {
 		uykunun duck'i ve su suzgeci zincirden cikar -- tga_mikser'in
 		set_bus_ad notu bu tuzagin kendisi. O yuzden ust mikser yoksa KENDI
 		BUS'INA donuyor. */
-		FMOD_CHANNELGROUP* ust = ust_mikser ? ust_mikser->grup_al() : tga_bus_group(bus);
-		if (ust) FMOD_ChannelGroup_AddGroup(ust, grup, false, nullptr);
+		HS_CHANNELGROUP* ust = ust_mikser ? ust_mikser->grup_al() : tga_bus_group(bus);
+		if (ust) HS_ChannelGroup_AddGroup(ust, grup, false, nullptr);
 	}
 
 	/* Built on first use rather than in the constructor: a script can create a
 	mixer before the engine is initialised (the game declares them as globals),
 	and a mixer that never carries a sound should not cost a group. */
-	FMOD_CHANNELGROUP* grup_al() {
+	HS_CHANNELGROUP* grup_al() {
 		/* !!! TEMBEL KURULUM BURADA, VE EKSIKLIGI OLCULDU !!! Motor hicbir
 		yerde acikca kurulmuyor: ses tarafinda load/stream/push_memory ucu de
 		ayni satiri tasiyor. Mikser tarafinda YOKTU, yani ilk isi bir mikser
@@ -312,7 +312,7 @@ struct tga_mixer {
 			grup = nullptr;
 		}
 		if (grup) return grup;
-		if (FMOD_System_CreateChannelGroup(g_tga_system, "tg_audio mixer", &grup) != FMOD_OK) {
+		if (HS_System_CreateChannelGroup(g_tga_system, "tg_audio mixer", &grup) != HS_OK) {
 			grup = nullptr;
 			return nullptr;
 		}
@@ -335,7 +335,7 @@ struct tga_mixer {
 		menu sounds exploded (tga_sound.h set_volume carries the same note). */
 		if (v > 0.0f) v = 0.0f;
 		volume_db = v;
-		if (grup) FMOD_ChannelGroup_SetVolume(grup, tga_mik_db_lin(volume_db));
+		if (grup) HS_ChannelGroup_SetVolume(grup, tga_mik_db_lin(volume_db));
 	}
 	/* Kaydirma varken ARA DEGERI donduruyor: hedefi dondurmek "kaydirma
 	bitti mi" sorusunu okunan degerden cevaplanamaz yapardi. Once ilerletiyor,
@@ -354,7 +354,7 @@ struct tga_mixer {
 			return false;
 		}
 		volume_db = (float)vol_kay.ilerlet();
-		FMOD_ChannelGroup_SetVolume(grup, tga_mik_db_lin(volume_db));
+		HS_ChannelGroup_SetVolume(grup, tga_mik_db_lin(volume_db));
 		return vol_kay.aktif;
 	}
 
@@ -379,7 +379,7 @@ struct tga_mixer {
 		if (v < -100.0f) v = -100.0f;
 		if (v > 100.0f) v = 100.0f;
 		pan = v;
-		if (grup) FMOD_ChannelGroup_SetPan(grup, pan / 100.0f);
+		if (grup) HS_ChannelGroup_SetPan(grup, pan / 100.0f);
 	}
 	float get_pan() const { return pan; }
 
@@ -387,7 +387,7 @@ struct tga_mixer {
 		if (v < 1.0f) v = 1.0f;
 		if (v > 10000.0f) v = 10000.0f;
 		pitch = v;
-		if (grup) FMOD_ChannelGroup_SetPitch(grup, pitch / 100.0f);
+		if (grup) HS_ChannelGroup_SetPitch(grup, pitch / 100.0f);
 	}
 	float get_pitch() const { return pitch; }
 
@@ -419,7 +419,7 @@ struct tga_mixer {
 	/* ARTIK SAPLAMA DEGIL: grup efektleri. Butun mantik tga_fx.h'de ve hedef
 	olarak grup veriliyor, yani ses tarafiyla ayni kod kosuyor. */
 	int set_fx(const std::string& spec, int idx) {
-		FMOD_CHANNELGROUP* g = grup_al();
+		HS_CHANNELGROUP* g = grup_al();
 		if (!g) return -1;
 		return tga_fx_set(fx, tga_fx_grup_hedef(g), spec, idx);
 	}
@@ -469,9 +469,9 @@ struct tga_mixer {
 
 	void yanki_sil() {
 		if (yanki) {
-			if (grup) FMOD_ChannelGroup_RemoveDSP(grup, yanki);
+			if (grup) HS_ChannelGroup_RemoveDSP(grup, yanki);
 			tga_live_dsp_remove(yanki);
-			FMOD_DSP_Release(yanki);
+			HS_DSP_Release(yanki);
 			yanki = nullptr;
 		}
 		yanki_sfx = false;
@@ -499,7 +499,7 @@ struct tga_mixer {
 	bool set_reverb(float decay, float wet, float dry, float diffusion, float density,
 		float early_delay, float late_delay, float hf_ref, float hf_ratio,
 		float lsf, float lsg, float hcut, float elm) {
-		FMOD_CHANNELGROUP* g = grup_al();
+		HS_CHANNELGROUP* g = grup_al();
 		if (!g) return false;
 		char tmp[512];
 		std::snprintf(tmp, sizeof(tmp),
@@ -510,7 +510,7 @@ struct tga_mixer {
 		const bool taze = (!yanki || !yanki_sfx);
 		if (taze) {
 			yanki_sil();
-			if (FMOD_System_CreateDSPByType(g_tga_system, FMOD_DSP_TYPE_SFXREVERB, &yanki) != FMOD_OK) {
+			if (HS_System_CreateDSPByType(g_tga_system, HS_DSP_TYPE_SFXREVERB, &yanki) != HS_OK) {
 				yanki = nullptr;
 				return false;
 			}
@@ -518,8 +518,8 @@ struct tga_mixer {
 		}
 		tga_fx_param_uygula(yanki, "reverb", a, 0);
 		if (taze) {
-			if (FMOD_ChannelGroup_AddDSP(g, FMOD_CHANNELCONTROL_DSP_TAIL, yanki) != FMOD_OK) {
-				FMOD_DSP_Release(yanki);
+			if (HS_ChannelGroup_AddDSP(g, HS_CHANNELCONTROL_DSP_TAIL, yanki) != HS_OK) {
+				HS_DSP_Release(yanki);
 				yanki = nullptr;
 				yanki_sfx = false;
 				return false;
@@ -553,24 +553,24 @@ struct tga_mixer {
 	cunku IR'i secen cagiran ve FMOD onu kendi parcaliyor; ama bu bir
 	OLCULMEMIS sinir. */
 	bool yanki_ir_kur(float wet, float dry, bool linked) {
-		FMOD_CHANNELGROUP* g = grup_al();
+		HS_CHANNELGROUP* g = grup_al();
 		if (!g || ir.empty()) return false;
 		yanki_sil_ir_koru();
-		if (FMOD_System_CreateDSPByType(g_tga_system, FMOD_DSP_TYPE_CONVOLUTIONREVERB, &yanki) != FMOD_OK) {
+		if (HS_System_CreateDSPByType(g_tga_system, HS_DSP_TYPE_CONVOLUTIONREVERB, &yanki) != HS_OK) {
 			yanki = nullptr;
 			return false;
 		}
-		if (FMOD_DSP_SetParameterData(yanki, FMOD_DSP_CONVOLUTION_REVERB_PARAM_IR,
-			ir.data(), (unsigned int)(ir.size() * sizeof(short))) != FMOD_OK) {
-			FMOD_DSP_Release(yanki);
+		if (HS_DSP_SetParameterData(yanki, HS_DSP_CONVOLUTION_REVERB_PARAM_IR,
+			ir.data(), (unsigned int)(ir.size() * sizeof(short))) != HS_OK) {
+			HS_DSP_Release(yanki);
 			yanki = nullptr;
 			return false;
 		}
-		FMOD_DSP_SetParameterFloat(yanki, FMOD_DSP_CONVOLUTION_REVERB_PARAM_WET, wet);
-		FMOD_DSP_SetParameterFloat(yanki, FMOD_DSP_CONVOLUTION_REVERB_PARAM_DRY, dry);
-		FMOD_DSP_SetParameterBool(yanki, FMOD_DSP_CONVOLUTION_REVERB_PARAM_LINKED, linked);
-		if (FMOD_ChannelGroup_AddDSP(g, FMOD_CHANNELCONTROL_DSP_TAIL, yanki) != FMOD_OK) {
-			FMOD_DSP_Release(yanki);
+		HS_DSP_SetParameterFloat(yanki, HS_DSP_CONVOLUTION_REVERB_PARAM_WET, wet);
+		HS_DSP_SetParameterFloat(yanki, HS_DSP_CONVOLUTION_REVERB_PARAM_DRY, dry);
+		HS_DSP_SetParameterBool(yanki, HS_DSP_CONVOLUTION_REVERB_PARAM_LINKED, linked);
+		if (HS_ChannelGroup_AddDSP(g, HS_CHANNELCONTROL_DSP_TAIL, yanki) != HS_OK) {
+			HS_DSP_Release(yanki);
 			yanki = nullptr;
 			return false;
 		}
@@ -581,9 +581,9 @@ struct tga_mixer {
 	yalniz DSP sokuluyor. */
 	void yanki_sil_ir_koru() {
 		if (yanki) {
-			if (grup) FMOD_ChannelGroup_RemoveDSP(grup, yanki);
+			if (grup) HS_ChannelGroup_RemoveDSP(grup, yanki);
 			tga_live_dsp_remove(yanki);
-			FMOD_DSP_Release(yanki);
+			HS_DSP_Release(yanki);
 			yanki = nullptr;
 		}
 		yanki_sfx = false;

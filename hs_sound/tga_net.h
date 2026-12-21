@@ -1,15 +1,11 @@
-/* Internet-radio transport for stream_url when FMOD's own net
- * codec refuses the URL (measured: https stations fail instantly
- * on Linux, where FMOD has no TLS). The bytes are fetched with
- * the system libcurl, loaded dynamically so the plugin gains no
- * link dependency, into a bounded ring buffer; FMOD decodes from
- * that buffer through its file callbacks, so the station is a
- * real stream in the mixer (bus, set_fx, HRTF all apply) and no
- * audio is simulated or pre-downloaded. Redirects and HTTP/ICY
- * headers are libcurl's job; only audio bytes reach FMOD.
- *
- * On Windows this path is not compiled: FMOD's net codec is the
- * transport there, and stream_url reports its result honestly.
+/* Internet-radio transport for stream_url. The bytes are fetched
+ * into a bounded ring buffer -- system libcurl loaded dynamically
+ * off Windows (no link dependency), WinHTTP on Windows -- and the
+ * HS decoder reads from that buffer through file callbacks, so
+ * the station is a real stream in the mixer (bus, set_fx, HRTF
+ * all apply) and no audio is simulated or pre-downloaded.
+ * Redirects and HTTP/ICY headers are the transport's job; only
+ * audio bytes reach the decoder.
  */
 #pragma once
 #include <atomic>
@@ -22,6 +18,12 @@
 #include <vector>
 #if !defined(_WIN32)
 #include <dlfcn.h>
+#else
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <winhttp.h>
 #endif
 
 struct tga_net_stream {
@@ -57,6 +59,34 @@ struct tga_net_control {
 	std::atomic<bool> created{false};
 };
 
+/* Write fetched bytes into the ring with backpressure. Returns
+ * false when aborted. Shared by both transports. */
+static bool tga_net_ring_write(tga_net_stream* s, const char* ptr, size_t n) {
+	if (s->abort.load(std::memory_order_relaxed)) return false;
+	std::unique_lock<std::mutex> lock(s->m);
+	while (!s->abort.load(std::memory_order_relaxed)
+		&& s->buffered_locked() + n > tga_net_stream::RING - 65536)
+		s->cv.wait_for(lock, std::chrono::milliseconds(100));
+	if (s->abort.load(std::memory_order_relaxed)) return false;
+	for (size_t i = 0; i < n; i++) {
+		s->buf[s->head] = (unsigned char)ptr[i];
+		s->head = (s->head + 1) & (tga_net_stream::RING - 1);
+	}
+	s->written += n;
+	lock.unlock();
+	s->cv.notify_all();
+	return true;
+}
+static void tga_net_finish(tga_net_stream* s, bool failed) {
+	{
+		std::lock_guard<std::mutex> lock(s->m);
+		if (failed && s->written == 0 &&
+				!s->abort.load(std::memory_order_relaxed))
+			s->failed = true;
+		s->eof = true;
+	}
+	s->cv.notify_all();
+}
 #if !defined(_WIN32)
 namespace tga_net_curl {
 /* Minimal libcurl ABI, resolved at runtime. Option numbers are
@@ -111,22 +141,7 @@ static size_t write_cb(char* ptr, size_t size, size_t nmemb,
 	void* userdata) {
 	tga_net_stream* s = (tga_net_stream*)userdata;
 	size_t n = size * nmemb;
-	if (s->abort.load(std::memory_order_relaxed)) return 0;
-	std::unique_lock<std::mutex> lock(s->m);
-	/* Backpressure: never let the ring lap the reader. Radio is
-	 * realtime; a fast server waits here instead of eating RAM. */
-	while (!s->abort.load(std::memory_order_relaxed)
-		&& s->buffered_locked() + n > tga_net_stream::RING - 65536)
-		s->cv.wait_for(lock, std::chrono::milliseconds(100));
-	if (s->abort.load(std::memory_order_relaxed)) return 0;
-	for (size_t i = 0; i < n; i++) {
-		s->buf[s->head] = (unsigned char)ptr[i];
-		s->head = (s->head + 1) & (tga_net_stream::RING - 1);
-	}
-	s->written += n;
-	lock.unlock();
-	s->cv.notify_all();
-	return n;
+	return tga_net_ring_write(s, ptr, n) ? n : 0;
 }
 
 static int progress_cb(void* userdata, long long, long long,
@@ -184,11 +199,68 @@ static void worker_main(tga_net_stream* s) {
 	s->curl = nullptr;
 }
 } /* namespace tga_net_curl */
+static void tga_net_worker_main(tga_net_stream* s) {
+	tga_net_curl::worker_main(s);
+}
+#else
+/* WinHTTP transport: same ring, same semantics, TLS included. */
+static void tga_net_worker_main(tga_net_stream* s) {
+	std::wstring wurl(s->url.begin(), s->url.end());
+	URL_COMPONENTS uc{};
+	uc.dwStructSize = sizeof(uc);
+	wchar_t host[256] = {0}, path[2048] = {0};
+	uc.lpszHostName = host; uc.dwHostNameLength = 256;
+	uc.lpszUrlPath = path; uc.dwUrlPathLength = 2048;
+	if (!WinHttpCrackUrl(wurl.c_str(), 0, 0, &uc)) {
+		tga_net_finish(s, true);
+		return;
+	}
+	HINTERNET session = WinHttpOpen(L"NewWorld/0.1.0",
+		WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
+		WINHTTP_NO_PROXY_BYPASS, 0);
+	if (!session) { tga_net_finish(s, true); return; }
+	WinHttpSetTimeouts(session, 10000, 10000, 10000, 10000);
+	HINTERNET connect = WinHttpConnect(session, host, uc.nPort, 0);
+	HINTERNET request = connect ? WinHttpOpenRequest(connect, L"GET",
+		path, nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
+		uc.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0)
+		: nullptr;
+	bool ok = request && WinHttpSendRequest(request,
+		L"Icy-MetaData: 0\r\n", (DWORD)-1, WINHTTP_NO_REQUEST_DATA, 0, 0, 0)
+		&& WinHttpReceiveResponse(request, nullptr);
+	DWORD status = 0, status_len = sizeof(status);
+	if (ok) WinHttpQueryHeaders(request,
+		WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+		WINHTTP_HEADER_NAME_BY_INDEX, &status, &status_len,
+		WINHTTP_NO_HEADER_INDEX);
+	if (!ok || status < 200 || status >= 400) {
+		if (request) WinHttpCloseHandle(request);
+		if (connect) WinHttpCloseHandle(connect);
+		WinHttpCloseHandle(session);
+		tga_net_finish(s, true);
+		return;
+	}
+	char buf[32768];
+	while (!s->abort.load(std::memory_order_relaxed)) {
+		DWORD avail = 0;
+		if (!WinHttpQueryDataAvailable(request, &avail)) break;
+		if (avail == 0) break;
+		DWORD want = avail < sizeof(buf) ? avail : (DWORD)sizeof(buf);
+		DWORD got = 0;
+		if (!WinHttpReadData(request, buf, want, &got) || got == 0) break;
+		if (!tga_net_ring_write(s, buf, got)) break;
+	}
+	WinHttpCloseHandle(request);
+	WinHttpCloseHandle(connect);
+	WinHttpCloseHandle(session);
+	tga_net_finish(s, false);
+}
+#endif
 
-static FMOD_RESULT F_CALL tga_net_open(const char* name,
+static HS_RESULT HS_CALL tga_net_open(const char* name,
 	unsigned int* filesize, void** handle, void* userdata) {
 	tga_net_control* c = (tga_net_control*)userdata;
-	if (!c || !name) return FMOD_ERR_FILE_NOTFOUND;
+	if (!c || !name) return HS_ERR_FILE_NOTFOUND;
 	if (c->opens.fetch_add(1) == 0) {
 		/* First open, or a reopen after a probe close tore
 		 * the transport down: start a fresh fetch. */
@@ -201,18 +273,29 @@ static FMOD_RESULT F_CALL tga_net_open(const char* name,
 		if (!s->worker.joinable()) {
 			s->url = name;
 			s->buf.assign(tga_net_stream::RING, 0);
-			s->worker = std::thread(
-				tga_net_curl::worker_main, s);
+			s->worker = std::thread(tga_net_worker_main, s);
 		}
 	}
 	*filesize = 0xFFFFFFFFu; /* a station has no end */
 	*handle = c;
-	return FMOD_OK;
+	return HS_OK;
 }
 
-static FMOD_RESULT F_CALL tga_net_close(void* handle, void*) {
+/* Wake a read blocked waiting for station bytes so the decode
+ * thread can be joined at shutdown instead of waiting out the
+ * 10 s read deadline. Frees nothing: close still tears the
+ * transport down afterwards. */
+static void HS_CALL tga_net_abort(void* handle, void*) {
 	tga_net_control* c = (tga_net_control*)handle;
-	if (!c) return FMOD_OK;
+	if (!c) return;
+	tga_net_stream* s = c->s.get();
+	s->abort.store(true, std::memory_order_relaxed);
+	s->cv.notify_all();
+}
+
+static HS_RESULT HS_CALL tga_net_close(void* handle, void*) {
+	tga_net_control* c = (tga_net_control*)handle;
+	if (!c) return HS_OK;
 	if (c->opens.fetch_sub(1) <= 1) {
 		tga_net_stream* s = c->s.get();
 		s->abort.store(true, std::memory_order_relaxed);
@@ -221,13 +304,13 @@ static FMOD_RESULT F_CALL tga_net_close(void* handle, void*) {
 		if (c->created.load(std::memory_order_relaxed))
 			delete c;
 	}
-	return FMOD_OK;
+	return HS_OK;
 }
 
-static FMOD_RESULT F_CALL tga_net_read(void* handle, void* buffer,
+static HS_RESULT HS_CALL tga_net_read(void* handle, void* buffer,
 	unsigned int sizebytes, unsigned int* bytesread, void*) {
 	tga_net_control* c = (tga_net_control*)handle;
-	if (!c || !buffer || !bytesread) return FMOD_ERR_FILE_BAD;
+	if (!c || !buffer || !bytesread) return HS_ERR_FILE_BAD;
 	tga_net_stream* s = c->s.get();
 	std::unique_lock<std::mutex> lock(s->m);
 	/* Wait for data, but never forever: a station that stalls
@@ -244,7 +327,7 @@ static FMOD_RESULT F_CALL tga_net_read(void* handle, void* buffer,
 	size_t avail = s->buffered_locked();
 	if (avail == 0) {
 		*bytesread = 0;
-		return FMOD_ERR_FILE_EOF;
+		return HS_ERR_FILE_EOF;
 	}
 	size_t n = avail < sizebytes ? avail : sizebytes;
 	size_t tail = (size_t)(s->read_pos & (tga_net_stream::RING - 1));
@@ -256,13 +339,13 @@ static FMOD_RESULT F_CALL tga_net_read(void* handle, void* buffer,
 	*bytesread = (unsigned int)n;
 	lock.unlock();
 	s->cv.notify_all();
-	return FMOD_OK;
+	return HS_OK;
 }
 
-static FMOD_RESULT F_CALL tga_net_seek(void* handle, unsigned int pos,
+static HS_RESULT HS_CALL tga_net_seek(void* handle, unsigned int pos,
 	void*) {
 	tga_net_control* c = (tga_net_control*)handle;
-	if (!c) return FMOD_ERR_FILE_BAD;
+	if (!c) return HS_ERR_FILE_BAD;
 	tga_net_stream* s = c->s.get();
 	std::lock_guard<std::mutex> lock(s->m);
 	/* Seeking inside what is already buffered is free; seeking
@@ -271,21 +354,23 @@ static FMOD_RESULT F_CALL tga_net_seek(void* handle, unsigned int pos,
 	unsigned long long oldest = s->written > tga_net_stream::RING
 		? s->written - tga_net_stream::RING : 0;
 	if (pos < oldest || pos > s->written)
-		return FMOD_ERR_FILE_COULDNOTSEEK;
+		return HS_ERR_FILE_COULDNOTSEEK;
 	s->read_pos = pos;
 	s->cv.notify_all();
-	return FMOD_OK;
+	return HS_OK;
 }
 
 /* Open a station through the ring buffer. Returns the FMOD sound
  * or nullptr; on failure the transport is fully torn down. */
-static FMOD_SOUND* tga_net_create_stream(FMOD_SYSTEM* system,
+static HS_SOUND* tga_net_create_stream(HS_SYSTEM* system,
 	const std::string& url, unsigned int decode_buffer_bytes) {
+#if !defined(_WIN32)
 	if (!tga_net_curl::load().ok) return nullptr;
+#endif
 	tga_net_control* c = new tga_net_control();
 	c->s = std::make_shared<tga_net_stream>();
 	tga_net_stream* s = c->s.get();
-	FMOD_CREATESOUNDEXINFO ex{};
+	HS_CREATESOUNDEXINFO ex{};
 	ex.cbsize = sizeof(ex);
 	ex.filebuffersize = 64 * 1024;
 	if (decode_buffer_bytes > 0)
@@ -294,11 +379,12 @@ static FMOD_SOUND* tga_net_create_stream(FMOD_SYSTEM* system,
 	ex.fileuserclose = &tga_net_close;
 	ex.fileuserread = &tga_net_read;
 	ex.fileuserseek = &tga_net_seek;
+	ex.fileuserabort = &tga_net_abort;
 	ex.fileuserdata = c;
-	FMOD_SOUND* snd = nullptr;
-	if (FMOD_System_CreateStream(system, url.c_str(),
-		FMOD_LOOP_OFF | FMOD_2D | FMOD_CREATESTREAM, &ex, &snd)
-		!= FMOD_OK || !snd) {
+	HS_SOUND* snd = nullptr;
+	if (HS_System_CreateStream(system, url.c_str(),
+		HS_LOOP_OFF | HS_2D | HS_CREATESTREAM, &ex, &snd)
+		!= HS_OK || !snd) {
 		/* FMOD may or may not have opened (and closed) the
 		 * file while failing; either way the control is
 		 * still ours because created was never set. */
@@ -324,10 +410,10 @@ static FMOD_SOUND* tga_net_create_stream(FMOD_SYSTEM* system,
 		}
 		if (s->failed || s->written == 0) {
 			lock.unlock();
-			FMOD_Sound_Release(snd); /* final close frees c */
+			HS_Sound_Release(snd); /* final close frees c */
 			return nullptr;
 		}
 	}
 	return snd;
 }
-#endif /* !_WIN32 */
+

@@ -50,21 +50,21 @@ static bool tga_cihaz_hazir() { return g_tga_system || tga_engine_init(); }
 static unsigned int tga_out_device_count() {
 	if (!tga_cihaz_hazir()) return 0;
 	int n = 0;
-	if (FMOD_System_GetNumDrivers(g_tga_system, &n) != FMOD_OK || n < 0) return 0;
+	if (HS_System_GetNumDrivers(g_tga_system, &n) != HS_OK || n < 0) return 0;
 	return (unsigned int)n;
 }
 
 static unsigned int tga_in_device_count() {
 	if (!tga_cihaz_hazir()) return 0;
 	int n = 0, bagli = 0;
-	if (FMOD_System_GetRecordNumDrivers(g_tga_system, &n, &bagli) != FMOD_OK || n < 0) return 0;
+	if (HS_System_GetRecordNumDrivers(g_tga_system, &n, &bagli) != HS_OK || n < 0) return 0;
 	return (unsigned int)n;
 }
 
 static unsigned int tga_get_out_device() {
 	if (g_tga_system) {
 		int d = 0;
-		if (FMOD_System_GetDriver(g_tga_system, &d) == FMOD_OK && d >= 0)
+		if (HS_System_GetDriver(g_tga_system, &d) == HS_OK && d >= 0)
 			return (unsigned int)d;
 	}
 	return g_tga_out_device;
@@ -76,7 +76,7 @@ static void tga_set_out_device(unsigned int v) {
 	setter that silently kept the old one would make the two disagree. */
 	g_tga_out_device = v;
 	if (!tga_cihaz_hazir()) return;
-	FMOD_System_SetDriver(g_tga_system, (int)v);
+	HS_System_SetDriver(g_tga_system, (int)v);
 }
 
 static unsigned int tga_get_in_device() { return g_tga_in_device; }
@@ -106,18 +106,18 @@ static CScriptArray* tga_cihaz_dizisi(bool giris) {
 	char ad[512];
 	for (unsigned int i = 0; i < n; i++) {
 		ad[0] = 0;
-		FMOD_RESULT r;
+		HS_RESULT r;
 		if (giris) {
-			r = FMOD_System_GetRecordDriverInfo(g_tga_system, (int)i, ad, (int)sizeof(ad),
+			r = HS_System_GetRecordDriverInfo(g_tga_system, (int)i, ad, (int)sizeof(ad),
 				nullptr, nullptr, nullptr, nullptr, nullptr);
 		} else {
-			r = FMOD_System_GetDriverInfo(g_tga_system, (int)i, ad, (int)sizeof(ad),
+			r = HS_System_GetDriverInfo(g_tga_system, (int)i, ad, (int)sizeof(ad),
 				nullptr, nullptr, nullptr, nullptr);
 		}
 		/* A driver that will not name itself still OCCUPIES ITS INDEX: the
 		menu selects by position, so skipping one would shift every device
 		after it and the player would pick the wrong one. */
-		std::string s = (r == FMOD_OK && ad[0]) ? ad : ("device " + std::to_string(i));
+		std::string s = (r == HS_OK && ad[0]) ? ad : ("device " + std::to_string(i));
 		a->InsertLast(&s);
 	}
 	return a;

@@ -57,9 +57,9 @@ static void tga_set_master_volume(float pct) {
 	if (pct > 100.0f) pct = 100.0f;
 	g_tga_master_pct = pct;
 	if (!g_tga_system) return;
-	FMOD_CHANNELGROUP* master = nullptr;
-	if (FMOD_System_GetMasterChannelGroup(g_tga_system, &master) != FMOD_OK || !master) return;
-	FMOD_ChannelGroup_SetVolume(master, pct / 100.0f);
+	HS_CHANNELGROUP* master = nullptr;
+	if (HS_System_GetMasterChannelGroup(g_tga_system, &master) != HS_OK || !master) return;
+	HS_ChannelGroup_SetVolume(master, pct / 100.0f);
 }
 
 /* ---- set_position with listener and source: real ----
@@ -167,8 +167,8 @@ static void tga_sound_set_bus_id(tga_sound* s, int bus) {
 	/* A sound already on a channel is moved, so the assignment works after
 	play() as well as before it. */
 	if (s->channel) {
-		FMOD_CHANNELGROUP* grup = tga_bus_group(bus);
-		if (grup) FMOD_Channel_SetChannelGroup(s->channel, grup);
+		HS_CHANNELGROUP* grup = tga_bus_group(bus);
+		if (grup) HS_Channel_SetChannelGroup(s->channel, grup);
 	}
 }
 

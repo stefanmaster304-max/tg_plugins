@@ -30,9 +30,9 @@
 #include <string>
 #include <vector>
 
-static FMOD_DSP_DESCRIPTION g_tgc_desc{};
-static FMOD_DSP* g_tgc_dsp = nullptr;
-static FMOD_CHANNELGROUP* g_tgc_group = nullptr;
+static HS_DSP_DESCRIPTION g_tgc_desc{};
+static HS_DSP* g_tgc_dsp = nullptr;
+static HS_CHANNELGROUP* g_tgc_group = nullptr;
 static std::FILE* g_tgc_file = nullptr;
 static std::string g_tgc_path;
 
@@ -50,7 +50,7 @@ static std::atomic<unsigned long long> g_tgc_kirpilan{0};
 static std::atomic<bool> g_tgc_acik{false};
 static unsigned long long g_tgc_yazilan_kare = 0;
 
-static FMOD_RESULT F_CALL tgc_read_cb(FMOD_DSP_STATE* /*dsp_state*/,
+static HS_RESULT HS_CALL tgc_read_cb(HS_DSP_STATE* /*dsp_state*/,
 	float* inbuffer, float* outbuffer, unsigned int length,
 	int inchannels, int* outchannels) {
 	const int outch = (outchannels && *outchannels > 0) ? *outchannels : 0;
@@ -67,12 +67,12 @@ static FMOD_RESULT F_CALL tgc_read_cb(FMOD_DSP_STATE* /*dsp_state*/,
 		}
 	}
 	if (!g_tgc_acik.load(std::memory_order_acquire) || outch <= 0 || !outbuffer) {
-		return FMOD_OK;
+		return HS_OK;
 	}
 	g_tgc_kanal.store((unsigned int)outch, std::memory_order_relaxed);
 
 	const unsigned long long kap = (unsigned long long)g_tgc_ring.size();
-	if (!kap) return FMOD_OK;
+	if (!kap) return HS_OK;
 	const unsigned long long yaz = g_tgc_yaz.load(std::memory_order_relaxed);
 	const unsigned long long oku = g_tgc_oku.load(std::memory_order_acquire);
 	const unsigned long long gereken = (unsigned long long)length * (unsigned long long)outch;
@@ -81,7 +81,7 @@ static FMOD_RESULT F_CALL tgc_read_cb(FMOD_DSP_STATE* /*dsp_state*/,
 	the file that no reader could tell from a real one. */
 	if (yaz - oku + gereken > kap) {
 		g_tgc_dusen.fetch_add(length, std::memory_order_relaxed);
-		return FMOD_OK;
+		return HS_OK;
 	}
 	unsigned int tepe_m = g_tgc_tepe_milyonda.load(std::memory_order_relaxed);
 	unsigned long long kirp = 0;
@@ -97,18 +97,18 @@ static FMOD_RESULT F_CALL tgc_read_cb(FMOD_DSP_STATE* /*dsp_state*/,
 	if (kirp) g_tgc_kirpilan.fetch_add(kirp, std::memory_order_relaxed);
 	g_tgc_yaz.store(yaz + gereken, std::memory_order_release);
 	g_tgc_kare.fetch_add(length, std::memory_order_relaxed);
-	return FMOD_OK;
+	return HS_OK;
 }
 
 /* FMOD 2.04 entry point. The body above is kept verbatim and reached through
-this wrapper so the capture logic stays one implementation: FMOD_DSP_BUFFER
+this wrapper so the capture logic stays one implementation: HS_DSP_BUFFER
 carries exactly what the old signature passed loose (buffer + numchannels).
 outchannels is read, never written -- under 2.04 the count is fixed by the
 descriptor (outchannels 0 = same as in), so there is nothing left to report
 back. */
-static FMOD_RESULT F_CALL tgc_process_cb(FMOD_DSP_STATE* dsp_state,
-	unsigned int length, const FMOD_DSP_BUFFER* inbuffer,
-	const FMOD_DSP_BUFFER* outbuffer) {
+static HS_RESULT HS_CALL tgc_process_cb(HS_DSP_STATE* dsp_state,
+	unsigned int length, const HS_DSP_BUFFER* inbuffer,
+	const HS_DSP_BUFFER* outbuffer) {
 	int outch = outbuffer ? outbuffer->numchannels : 0;
 	return tgc_read_cb(dsp_state,
 		inbuffer ? inbuffer->buffer : nullptr,
@@ -184,7 +184,7 @@ static bool tga_capture_start_ex(const std::string& yol, double saniye,
 	if (saniye < 0.25) saniye = 0.25;
 	if (saniye > 60.0) saniye = 60.0;
 
-	if (FMOD_System_GetMasterChannelGroup(g_tga_system, &g_tgc_group) != FMOD_OK
+	if (HS_System_GetMasterChannelGroup(g_tga_system, &g_tgc_group) != HS_OK
 		|| !g_tgc_group) {
 		g_tgc_group = nullptr;
 		return false;
@@ -209,22 +209,22 @@ static bool tga_capture_start_ex(const std::string& yol, double saniye,
 	turns out to deliver something else. */
 	tgc_header_yaz(g_tgc_file, 2, g_tga_rate);
 
-	g_tgc_desc = FMOD_DSP_DESCRIPTION{};
-	g_tgc_desc.pluginsdkversion = FMOD_PLUGIN_SDK_VERSION;
+	g_tgc_desc = HS_DSP_DESCRIPTION{};
+	g_tgc_desc.pluginsdkversion = HS_PLUGIN_SDK_VERSION;
 	strncpy(g_tgc_desc.name, "tg_audio capture", sizeof(g_tgc_desc.name) - 1);
 	g_tgc_desc.version = 1;
 	/* FMOD 2.04 DSP API. The old read/shouldiprocess callbacks are gone and
-	FMOD_DSP_PROCESS_CALLBACK is the only entry point; numinputbuffers and
+	HS_DSP_PROCESS_CALLBACK is the only entry point; numinputbuffers and
 	numoutputbuffers were replaced by a channel contract declared up front:
 	inchannels 0 = accept any, outchannels 0 = emit the same count as came in.
 	That pair reproduces what this DSP did before (1 buffer in, 1 out, channel
 	count passed through), so the capture body below is unchanged. */
-	g_tgc_desc.mode = FMOD_DSP_MODE_FILTER;
+	g_tgc_desc.mode = HS_DSP_MODE_FILTER;
 	g_tgc_desc.inchannels = 0;
 	g_tgc_desc.outchannels = 0;
 	g_tgc_desc.process = tgc_process_cb;
 
-	if (FMOD_System_CreateDSP(g_tga_system, &g_tgc_desc, &g_tgc_dsp) != FMOD_OK
+	if (HS_System_CreateDSP(g_tga_system, &g_tgc_desc, &g_tgc_dsp) != HS_OK
 		|| !g_tgc_dsp) {
 		std::fclose(g_tgc_file);
 		g_tgc_file = nullptr;
@@ -248,11 +248,11 @@ static bool tga_capture_start_ex(const std::string& yol, double saniye,
 	 * variant taps the HEAD, after master volume and EQ: what
 	 * the player actually hears, for master-volume proof. */
 	g_tgc_post_master = post_master;
-	if (FMOD_ChannelGroup_AddDSP(g_tgc_group,
-		post_master ? FMOD_CHANNELCONTROL_DSP_HEAD
-			: FMOD_CHANNELCONTROL_DSP_TAIL,
-		g_tgc_dsp) != FMOD_OK) {
-		FMOD_DSP_Release(g_tgc_dsp);
+	if (HS_ChannelGroup_AddDSP(g_tgc_group,
+		post_master ? HS_CHANNELCONTROL_DSP_HEAD
+			: HS_CHANNELCONTROL_DSP_TAIL,
+		g_tgc_dsp) != HS_OK) {
+		HS_DSP_Release(g_tgc_dsp);
 		g_tgc_dsp = nullptr;
 		std::fclose(g_tgc_file);
 		g_tgc_file = nullptr;
@@ -280,11 +280,11 @@ static bool tga_capture_stop() {
 	releasing a DSP still in the graph defers its destruction and leaves it
 	running over a buffer we are about to free. */
 	if (g_tgc_group && g_tgc_dsp) {
-		FMOD_ChannelGroup_RemoveDSP(g_tgc_group, g_tgc_dsp);
+		HS_ChannelGroup_RemoveDSP(g_tgc_group, g_tgc_dsp);
 	}
-	if (g_tga_system) FMOD_System_Update(g_tga_system);
+	if (g_tga_system) HS_System_Update(g_tga_system);
 	if (g_tgc_dsp) {
-		FMOD_DSP_Release(g_tgc_dsp);
+		HS_DSP_Release(g_tgc_dsp);
 		g_tgc_dsp = nullptr;
 	}
 	g_tgc_group = nullptr;

@@ -9,15 +9,16 @@
  */
 
 #pragma once
-#include <fmod.h>
-#include <fmod_errors.h>
+#define HS_CORE_WITH_SDL3
+#include "core/hs_core.h"
+
 #include <vector>
 #include <thread>
 #include <chrono>
 #include <atomic>
 #include "tga_phonon.h"
 
-FMOD_SYSTEM* g_tga_system = nullptr;
+HS_SYSTEM* g_tga_system = nullptr;
 static int g_tga_rate = 0;
 
 /* SECILI CIHAZ INDEKSLERI, motor genelinde.
@@ -37,7 +38,7 @@ static bool g_tga_nrt = false;
  *
  * A sound that outlived an init -> shutdown -> init cycle passed the
  * "is the system null" guard, because after the second init the pointer is
- * non-null again - and then called FMOD_Sound_Release on a handle belonging
+ * non-null again - and then called HS_Sound_Release on a handle belonging
  * to the destroyed system. Comparing generations instead of null-checking
  * catches that: handles from an earlier generation are dead whatever the
  * current pointer says. */
@@ -77,7 +78,7 @@ static unsigned int g_tga_generation = 0;
  * aynisi.
  *
  * NRT testleri bunu bilerek tetikledi: render gecikmesiz bir
- * FMOD_System_Update dongusu, mikser CPU ne kadar hizliysa o kadar ilerliyor
+ * HS_System_Update dongusu, mikser CPU ne kadar hizliysa o kadar ilerliyor
  * ve asenkron akis ipligi yetisemiyor. Olculdu: sinir 2.0 iken 2.61 basamak.
  *
  * GERCEK CIHAZDA mikser gercek zamanda tukettigi icin cozucunun bir arabellek
@@ -85,17 +86,17 @@ static unsigned int g_tga_generation = 0;
  * anda cok akis varsa, ya da akis ipligi CPU'yu oyun ipligine kaptirirsa yine
  * aclik olur.
  *
- * O yuzden OLCULUYOR. FMOD_Sound_GetOpenState ses basina `starving` ve
+ * O yuzden OLCULUYOR. HS_Sound_GetOpenState ses basina `starving` ve
  * `percentbuffered` bildiriyor; motor her canli akisi kare basina bir kez
  * yokluyor (tga_update, ki oyun onu zaten cagiriyor). Saglikli bir oturum 0
  * aclik ve 100'e yakin en dusuk arabellek okur; okumadigi an D tusu dokumu
  * bunu soyluyor, oyuncunun duymasi ve kimsenin sebebini bilmemesi yerine. */
-static std::vector<FMOD_SOUND*> g_tga_canli_akis;
+static std::vector<HS_SOUND*> g_tga_canli_akis;
 
-static void tga_akis_kaydet(FMOD_SOUND* s) {
+static void tga_akis_kaydet(HS_SOUND* s) {
 	if (s) g_tga_canli_akis.push_back(s);
 }
-static void tga_akis_sil(FMOD_SOUND* s) {
+static void tga_akis_sil(HS_SOUND* s) {
 	if (!s) return;
 	for (size_t i = 0; i < g_tga_canli_akis.size(); i++) {
 		if (g_tga_canli_akis[i] == s) {
@@ -116,8 +117,8 @@ static void tga_reset_stream_health() {
 sayilar yeterli olup olmadigini soyluyor. */
 static void tga_set_stream_buffer_ms(double ms) {
 	if (!g_tga_system || !(ms > 0.0)) return;
-	FMOD_System_SetStreamBufferSize(g_tga_system,
-		(unsigned int)ms, FMOD_TIMEUNIT_MS);
+	HS_System_SetStreamBufferSize(g_tga_system,
+		(unsigned int)ms, HS_TIMEUNIT_MS);
 }
 
 
@@ -144,7 +145,7 @@ static void tga_set_software_channels(int n) { if (n >= 0) g_tga_software_channe
 static int tga_get_software_channels() {
 	if (!g_tga_system) return g_tga_software_channels;
 	int n = 0;
-	FMOD_System_GetSoftwareChannels(g_tga_system, &n);
+	HS_System_GetSoftwareChannels(g_tga_system, &n);
 	return n;
 }
 
@@ -152,7 +153,7 @@ static int tga_get_software_channels() {
  *
  * close() has to fade the channel for the same reason stop() does (measured:
  * a close while playing left a 0.4754 step where the legitimate maximum was
- * 0.0484), but releasing the FMOD_SOUND cuts the fading channel off and the
+ * 0.0484), but releasing the HS_SOUND cuts the fading channel off and the
  * step comes straight back. So the sound is parked here with the channel that
  * is still fading on it, and released once that channel reports it has
  * stopped.
@@ -177,14 +178,14 @@ static int tga_get_software_channels() {
  * drains it.
  */
 struct tga_pending_release {
-	FMOD_SOUND* snd;
-	FMOD_DSP* dsp;
-	FMOD_CHANNEL* ch;
+	HS_SOUND* snd;
+	HS_DSP* dsp;
+	HS_CHANNEL* ch;
 	/* Parent-clock tick from which this channel may be stopped - the end of
 	its fade. Zero means there is nothing to stop and the entry is waiting
 	only to be released.
 
-	This exists because FMOD_Channel_SetDelay cannot be used to end the fade.
+	This exists because HS_Channel_SetDelay cannot be used to end the fade.
 	MEASURED by disabling each part of stop() separately, on two renders that
 	differ only in whether a silent out-of-range source stops:
 	    fade points + SetDelay   survivor ends up 32 samples late
@@ -211,11 +212,11 @@ static std::vector<tga_pending_release> g_tga_pending;
  * resume before the fade ends has to CANCEL the entry, or the sound would
  * pause itself moments after being woken.
  *
- * FMOD_Channel_SetDelay is deliberately not used to schedule this, for the
+ * HS_Channel_SetDelay is deliberately not used to schedule this, for the
  * same reason stop() no longer uses it: it shifts the output of every other
  * channel by 32 samples. */
 struct tga_pending_pause {
-	FMOD_CHANNEL* ch;
+	HS_CHANNEL* ch;
 	unsigned long long saat;
 };
 /* Duraklatma fade uzunlugu, ms. Stop'un 10 ms'sinden AYRI: duraklatmada
@@ -231,7 +232,7 @@ static std::vector<tga_pending_pause> g_tga_pending_pause;
  * bounded, so the cursor is what keeps every entry getting looked at. */
 static size_t g_tga_imlec = 0;
 
-static void tga_pause_iptal(FMOD_CHANNEL* ch) {
+static void tga_pause_iptal(HS_CHANNEL* ch) {
 	for (size_t i = 0; i < g_tga_pending_pause.size(); i++) {
 		if (g_tga_pending_pause[i].ch == ch) {
 			g_tga_pending_pause.erase(g_tga_pending_pause.begin() + i);
@@ -244,7 +245,7 @@ static void tga_pause_iptal(FMOD_CHANNEL* ch) {
  *
  * MEASURED: 310 created, 300 released. The ten missing were the sounds still
  * playing when the engine shut down - their DSPs are held by the sound
- * objects, never enter the pending list, and FMOD_System_Close destroys them
+ * objects, never enter the pending list, and HS_System_Close destroys them
  * WITHOUT invoking a plugin's release callback, so their state objects
  * leaked. Harmless at process end, but the engine can be shut down and
  * re-initialised in one process and then it leaks per cycle - and
@@ -258,20 +259,20 @@ static void tga_pause_iptal(FMOD_CHANNEL* ch) {
 kapanista AYIRMA SIRASI onemli (asagidaki olcum notu): grup efektleri
 ayrilmadan birakilirsa FMOD onlari grafikte tutuyor ve yikimi
 System_Close icine kaciriyor. */
-struct tga_live_dsp { FMOD_DSP* dsp; FMOD_CHANNEL* ch; FMOD_CHANNELGROUP* grup; };
+struct tga_live_dsp { HS_DSP* dsp; HS_CHANNEL* ch; HS_CHANNELGROUP* grup; };
 static std::vector<tga_live_dsp> g_tga_live_dsps;
 
 static unsigned int g_tga_live_at_shutdown = 0;
 static unsigned int tga_live_at_shutdown() { return g_tga_live_at_shutdown; }
 static unsigned int tga_live_now() { return (unsigned int)g_tga_live_dsps.size(); }
 
-static void tga_live_dsp_add(FMOD_DSP* d, FMOD_CHANNEL* c) {
+static void tga_live_dsp_add(HS_DSP* d, HS_CHANNEL* c) {
 	if (d) g_tga_live_dsps.push_back(tga_live_dsp{ d, c, nullptr });
 }
-static void tga_live_dsp_add_grup(FMOD_DSP* d, FMOD_CHANNELGROUP* g) {
+static void tga_live_dsp_add_grup(HS_DSP* d, HS_CHANNELGROUP* g) {
 	if (d) g_tga_live_dsps.push_back(tga_live_dsp{ d, nullptr, g });
 }
-static void tga_live_dsp_remove(FMOD_DSP* d) {
+static void tga_live_dsp_remove(HS_DSP* d) {
 	if (!d) return;
 	for (size_t i = 0; i < g_tga_live_dsps.size(); i++) {
 		if (g_tga_live_dsps[i].dsp == d) { g_tga_live_dsps.erase(g_tga_live_dsps.begin() + i); return; }
@@ -285,7 +286,7 @@ static void tga_live_dsp_remove(FMOD_DSP* d) {
  * audio buffers, a state object and an FMOD DSP. At this game's retrigger
  * rate that is about forty leaks a second.
  *
- * FMOD_DSP_Release does not destroy immediately when the DSP is still in the
+ * HS_DSP_Release does not destroy immediately when the DSP is still in the
  * graph; the destruction - and therefore our release callback, which frees the
  * Steam Audio state - is deferred to System::update(). Offline this never
  * showed, because tga_render() calls update() on every block. On a device
@@ -301,7 +302,7 @@ static void tga_live_dsp_remove(FMOD_DSP* d) {
  *
  * Called only from game-thread paths. Never from the DSP callback. */
 static void tga_system_update() {
-	if (g_tga_system) FMOD_System_Update(g_tga_system);
+	if (g_tga_system) HS_System_Update(g_tga_system);
 }
 
 static unsigned int tga_pending_size() { return (unsigned int)g_tga_pending.size(); }
@@ -409,7 +410,7 @@ static void tga_sim_start();
 static void tga_sim_stop();
 
 /* Releases per drain call. 8 by default, and the default is measured rather
- * than chosen: a single FMOD_Sound_Release was timed at up to 10 ms, so an
+ * than chosen: a single HS_Sound_Release was timed at up to 10 ms, so an
  * uncapped drain blocked the game thread for 3.4 seconds with 800 sources.
  * Settable so the trade - worst single hitch against how many frames a
  * teardown spreads over - can be measured instead of argued. */
@@ -494,14 +495,14 @@ static bool tga_drain_enabled() { return g_tga_drain_enabled; }
  * notu). Birakma isi de yok; bu fonksiyon mikrosaniyelik. */
 static void tga_pause_vadesi_gelenler() {
 	if (!g_tga_system || g_tga_pending_pause.empty()) return;
-	FMOD_CHANNELGROUP* mg = nullptr;
+	HS_CHANNELGROUP* mg = nullptr;
 	unsigned long long simdi = 0;
 	const bool saat_var =
-		FMOD_System_GetMasterChannelGroup(g_tga_system, &mg) == FMOD_OK && mg &&
-		FMOD_ChannelGroup_GetDSPClock(mg, &simdi, nullptr) == FMOD_OK;
+		HS_System_GetMasterChannelGroup(g_tga_system, &mg) == HS_OK && mg &&
+		HS_ChannelGroup_GetDSPClock(mg, &simdi, nullptr) == HS_OK;
 	for (size_t i = 0; i < g_tga_pending_pause.size(); ) {
 		if (!saat_var || simdi >= g_tga_pending_pause[i].saat) {
-			if (g_tga_pending_pause[i].ch) FMOD_Channel_SetPaused(g_tga_pending_pause[i].ch, true);
+			if (g_tga_pending_pause[i].ch) HS_Channel_SetPaused(g_tga_pending_pause[i].ch, true);
 			g_tga_pending_pause.erase(g_tga_pending_pause.begin() + i);
 		} else {
 			i++;
@@ -520,20 +521,20 @@ static void tga_drain_pending(bool zorla) {
 	shifted where the audio sits in an offline render and broke a test that
 	assumed the first 150 ms was already playing. Offline does not need the
 	safety net anyway: tga_render calls update() on every block. */
-	if (!g_tga_nrt) FMOD_System_Update(g_tga_system);
+	if (!g_tga_nrt) HS_System_Update(g_tga_system);
 	/* PAUSE WHAT HAS FINISHED FADING OUT. Uncapped like the stops below:
 	SetPaused costs microseconds, and a channel left fading would simply go
 	silent and stay audible-but-zero, holding its voice for nothing. */
 	if (!g_tga_pending_pause.empty()) {
-		FMOD_CHANNELGROUP* mg = nullptr;
+		HS_CHANNELGROUP* mg = nullptr;
 		unsigned long long simdi = 0;
 		const bool saat_var =
-			FMOD_System_GetMasterChannelGroup(g_tga_system, &mg) == FMOD_OK && mg &&
-			FMOD_ChannelGroup_GetDSPClock(mg, &simdi, nullptr) == FMOD_OK;
+			HS_System_GetMasterChannelGroup(g_tga_system, &mg) == HS_OK && mg &&
+			HS_ChannelGroup_GetDSPClock(mg, &simdi, nullptr) == HS_OK;
 		for (size_t i = 0; i < g_tga_pending_pause.size(); ) {
 			if (zorla || !saat_var || simdi >= g_tga_pending_pause[i].saat) {
 				if (g_tga_pending_pause[i].ch) {
-					FMOD_Channel_SetPaused(g_tga_pending_pause[i].ch, true);
+					HS_Channel_SetPaused(g_tga_pending_pause[i].ch, true);
 				}
 				g_tga_pending_pause.erase(g_tga_pending_pause.begin() + i);
 			} else {
@@ -544,8 +545,8 @@ static void tga_drain_pending(bool zorla) {
 
 	/* STOP WHAT HAS FINISHED FADING, before the release pass below.
 
-	Uncapped on purpose, unlike the releases: FMOD_Channel_Stop costs a couple
-	of microseconds while a single FMOD_Sound_Release was measured at up to 8
+	Uncapped on purpose, unlike the releases: HS_Channel_Stop costs a couple
+	of microseconds while a single HS_Sound_Release was measured at up to 8
 	ms, so there is nothing here to spread across frames. Leaving a faded
 	channel running would hold its slot and keep its DSP in the graph for no
 	benefit.
@@ -554,14 +555,14 @@ static void tga_drain_pending(bool zorla) {
 	is the same parent clock the fade was anchored to, one call serves every
 	entry, and it stays valid after a channel handle does not. */
 	if (!g_tga_pending.empty()) {
-		FMOD_CHANNELGROUP* master = nullptr;
+		HS_CHANNELGROUP* master = nullptr;
 		unsigned long long simdi = 0;
-		if (FMOD_System_GetMasterChannelGroup(g_tga_system, &master) == FMOD_OK && master &&
-			FMOD_ChannelGroup_GetDSPClock(master, &simdi, nullptr) == FMOD_OK) {
+		if (HS_System_GetMasterChannelGroup(g_tga_system, &master) == HS_OK && master &&
+			HS_ChannelGroup_GetDSPClock(master, &simdi, nullptr) == HS_OK) {
 			for (size_t i = 0; i < g_tga_pending.size(); i++) {
 				if (!g_tga_pending[i].ch || !g_tga_pending[i].dur_saati) continue;
 				if (zorla || simdi >= g_tga_pending[i].dur_saati) {
-					FMOD_Channel_Stop(g_tga_pending[i].ch);
+					HS_Channel_Stop(g_tga_pending[i].ch);
 					g_tga_pending[i].dur_saati = 0;
 				}
 			}
@@ -570,7 +571,7 @@ static void tga_drain_pending(bool zorla) {
 			them playing forever. */
 			for (size_t i = 0; i < g_tga_pending.size(); i++) {
 				if (g_tga_pending[i].ch && g_tga_pending[i].dur_saati) {
-					FMOD_Channel_Stop(g_tga_pending[i].ch);
+					HS_Channel_Stop(g_tga_pending[i].ch);
 					g_tga_pending[i].dur_saati = 0;
 				}
 			}
@@ -586,7 +587,7 @@ static void tga_drain_pending(bool zorla) {
 	    100 sources   15 335 us   releasing 200
 	    400 sources   85 700 us   releasing 518
 	    800 sources  3 385 701 us  releasing 680      -- 3.4 SECONDS
-	The mixer needs a block every 10.7 ms. FMOD_Sound_Release takes the
+	The mixer needs a block every 10.7 ms. HS_Sound_Release takes the
 	system lock and the mixer needs the same lock, so a drain holding it for
 	tens of milliseconds stalls the mixer and the output gets a gap - heard as
 	a scratch. At 100 sources it already exceeds the budget.
@@ -661,10 +662,10 @@ static void tga_drain_pending(bool zorla) {
 		bakilan++;
 		bool bitti = zorla;
 		if (!bitti) {
-			FMOD_BOOL p = 0;
+			HS_BOOL p = 0;
 			if (g_tga_pending[i].dur_saati) bitti = false;
 			else if (!g_tga_pending[i].ch) bitti = true;
-			else if (FMOD_Channel_IsPlaying(g_tga_pending[i].ch, &p) != FMOD_OK || !p) bitti = true;
+			else if (HS_Channel_IsPlaying(g_tga_pending[i].ch, &p) != HS_OK || !p) bitti = true;
 		}
 		if (bitti) {
 			drain_n++;
@@ -681,7 +682,7 @@ static void tga_drain_pending(bool zorla) {
 			The totals cannot tell these apart; only the per-release worst can. */
 			if (g_tga_pending[i].snd) {
 				const auto t0 = std::chrono::steady_clock::now();
-				FMOD_Sound_Release(g_tga_pending[i].snd);
+				HS_Sound_Release(g_tga_pending[i].snd);
 				const unsigned int us = (unsigned int)std::chrono::duration_cast<
 					std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
 				g_tga_snd_rel_n.fetch_add(1, std::memory_order_relaxed);
@@ -692,7 +693,7 @@ static void tga_drain_pending(bool zorla) {
 			}
 			if (g_tga_pending[i].dsp) {
 				const auto t0 = std::chrono::steady_clock::now();
-				FMOD_DSP_Release(g_tga_pending[i].dsp);
+				HS_DSP_Release(g_tga_pending[i].dsp);
 				const unsigned int us = (unsigned int)std::chrono::duration_cast<
 					std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
 				g_tga_dsp_rel_n.fetch_add(1, std::memory_order_relaxed);
@@ -719,10 +720,10 @@ static void tga_drain_pending(bool zorla) {
 	/* A forced drain runs at shutdown, and the releases it just issued are
 	themselves deferred. Without one more update those callbacks never fire:
 	measured 300 of 310 released, the missing ten being the sounds that were
-	still playing. FMOD_System_Close would then destroy the DSPs without our
+	still playing. HS_System_Close would then destroy the DSPs without our
 	callback, leaking their state objects - harmless at process end, but
 	"mostly released" is not a lifetime anyone can reason about later. */
-	if (zorla && g_tga_system) FMOD_System_Update(g_tga_system);
+	if (zorla && g_tga_system) HS_System_Update(g_tga_system);
 	const unsigned int drain_us = (unsigned int)std::chrono::duration_cast<std::chrono::microseconds>(
 		std::chrono::steady_clock::now() - drain_t0).count();
 	g_tga_drain_calls.fetch_add(1, std::memory_order_relaxed);
@@ -738,7 +739,7 @@ static void tga_drain_pending(bool zorla) {
  *
  * O defeito relatado em campo (New World, 2026-12-18): o som some com o
  * tempo de sessao e so volta reiniciando o jogo. A causa e esta fila: sem
- * tga_update, g_tga_pending nunca drena e FMOD_System_Update nunca roda.
+ * tga_update, g_tga_pending nunca drena e HS_System_Update nunca roda.
  * Cada retrigger posicionado estaciona o DSP antigo aqui (~40/s nesse
  * jogo), o canal em fade nunca recebe o Stop que a drenagem daria -- um
  * loop parado continua ocupando a voz para sempre, em silencio -- e as
@@ -757,7 +758,7 @@ static void tga_drain_pending(bool zorla) {
  * mais rapido do que ela enche a ~40-80 estacionamentos/s: cada drenagem
  * libera ate g_tga_drain_limit entradas prontas.
  *
- * tga_drain_pending(false) ja comeca com FMOD_System_Update no aparelho,
+ * tga_drain_pending(false) ja comeca com HS_System_Update no aparelho,
  * entao uma chamada so cumpre os dois deveres: avanca o FMOD (destruicoes
  * adiadas, vozes virtuais) e libera o que terminou o fade.
  *
@@ -804,15 +805,15 @@ static void tga_autopump() {
 /* One init path for both the real device and the offline renderer, so the two
 cannot drift apart. A test that ran through a different init than the game
 would be measuring a different engine. */
-static bool tga_engine_init_ex(FMOD_OUTPUTTYPE cikis, const char* wav) {
+static bool tga_engine_init_ex(HS_OUTPUTTYPE cikis, const char* wav) {
 	if (g_tga_system) return true;
-	if (FMOD_System_Create(&g_tga_system, FMOD_VERSION) != FMOD_OK) {
+	if (HS_System_Create(&g_tga_system, HS_VERSION) != HS_OK) {
 		g_tga_system = nullptr;
 		return false;
 	}
-	g_tga_nrt = (cikis == FMOD_OUTPUTTYPE_WAVWRITER_NRT || cikis == FMOD_OUTPUTTYPE_NOSOUND_NRT);
-	if (FMOD_System_SetOutput(g_tga_system, cikis) != FMOD_OK) {
-		FMOD_System_Release(g_tga_system);
+	g_tga_nrt = (cikis == HS_OUTPUTTYPE_WAVWRITER_NRT || cikis == HS_OUTPUTTYPE_NOSOUND_NRT);
+	if (HS_System_SetOutput(g_tga_system, cikis) != HS_OK) {
+		HS_System_Release(g_tga_system);
 		g_tga_system = nullptr;
 		return false;
 	}
@@ -822,14 +823,14 @@ static bool tga_engine_init_ex(FMOD_OUTPUTTYPE cikis, const char* wav) {
 	guessing it would mean every effect in the engine is built for the wrong
 	frame length. */
 	if (g_tga_software_channels > 0 &&
-		FMOD_System_SetSoftwareChannels(g_tga_system, g_tga_software_channels) != FMOD_OK) {
-		FMOD_System_Release(g_tga_system);
+		HS_System_SetSoftwareChannels(g_tga_system, g_tga_software_channels) != HS_OK) {
+		HS_System_Release(g_tga_system);
 		g_tga_system = nullptr;
 		return false;
 	}
 	/* AKISLAR NRT'DE UPDATE'TEN BESLENIYOR, cihazda kendi ipliginden.
 	
-	NRT render gecikmesiz bir FMOD_System_Update dongusu (tga_render), yani
+	NRT render gecikmesiz bir HS_System_Update dongusu (tga_render), yani
 	mikser CPU ne kadar hizliysa o kadar ilerliyor ve FMOD'un asenkron akis
 	ipligi ona yetisemiyor -- arabellek acligi, bosluk, ve olcumde BASAMAK.
 	Olculdu: akisa gecince 22_kazanc_modu RAMPA'da 2.61 basamak gordu (sinir
@@ -878,22 +879,22 @@ static bool tga_engine_init_ex(FMOD_OUTPUTTYPE cikis, const char* wav) {
 	seferinde 400 ms kaldi, ki o FMOD'un VARSAYILANI. Yani cagri yutuluyor ve
 	arabellek hic degismiyordu. */
 	if (g_tga_akis_tampon_ms > 0) {
-		FMOD_System_SetStreamBufferSize(g_tga_system,
-			(unsigned int)g_tga_akis_tampon_ms, FMOD_TIMEUNIT_MS);
+		HS_System_SetStreamBufferSize(g_tga_system,
+			(unsigned int)g_tga_akis_tampon_ms, HS_TIMEUNIT_MS);
 	}
-	const FMOD_INITFLAGS bayraklar =
+	const HS_INITFLAGS bayraklar =
 		(wav && g_tga_nrt_senkron_akis.load(std::memory_order_relaxed))
-		? (FMOD_INIT_NORMAL | FMOD_INIT_STREAM_FROM_UPDATE)
-		: FMOD_INIT_NORMAL;
-	if (FMOD_System_Init(g_tga_system, g_tga_max_channels, bayraklar, (void*)wav) != FMOD_OK) {
-		FMOD_System_Release(g_tga_system);
+		? (HS_INIT_NORMAL | HS_INIT_STREAM_FROM_UPDATE)
+		: HS_INIT_NORMAL;
+	if (HS_System_Init(g_tga_system, g_tga_max_channels, bayraklar, (void*)wav) != HS_OK) {
+		HS_System_Release(g_tga_system);
 		g_tga_system = nullptr;
 		return false;
 	}
-	FMOD_System_GetSoftwareFormat(g_tga_system, &g_tga_rate, nullptr, nullptr);
+	HS_System_GetSoftwareFormat(g_tga_system, &g_tga_rate, nullptr, nullptr);
 	unsigned int blocksize = 0;
 	int numblocks = 0;
-	FMOD_System_GetDSPBufferSize(g_tga_system, &blocksize, &numblocks);
+	HS_System_GetDSPBufferSize(g_tga_system, &blocksize, &numblocks);
 	g_tga_block = (int)blocksize;
 	g_tga_generation++;
 	/* Steam Audio is brought up with the engine, from the engine's real rate
@@ -901,8 +902,8 @@ static bool tga_engine_init_ex(FMOD_OUTPUTTYPE cikis, const char* wav) {
 	that came up without a spatialiser would play everything flat and the only
 	symptom would be "the HRTF stopped working", with no error anywhere. */
 	if (!tga_phonon_init(g_tga_rate, g_tga_block)) {
-		FMOD_System_Close(g_tga_system);
-		FMOD_System_Release(g_tga_system);
+		HS_System_Close(g_tga_system);
+		HS_System_Release(g_tga_system);
 		g_tga_system = nullptr;
 		g_tga_rate = 0;
 		g_tga_block = 0;
@@ -919,7 +920,7 @@ static bool tga_engine_init_ex(FMOD_OUTPUTTYPE cikis, const char* wav) {
 }
 
 static bool tga_engine_init() {
-	return tga_engine_init_ex(FMOD_OUTPUTTYPE_AUTODETECT, nullptr);
+	return tga_engine_init_ex(HS_OUTPUTTYPE_AUTODETECT, nullptr);
 }
 
 /* Fades the master bus to silence before the engine goes away.
@@ -955,14 +956,14 @@ static bool tga_engine_init() {
  */
 static void tga_master_fade_out(int ms) {
 	if (!g_tga_system || g_tga_rate <= 0 || ms <= 0) return;
-	FMOD_CHANNELGROUP* master = nullptr;
-	if (FMOD_System_GetMasterChannelGroup(g_tga_system, &master) != FMOD_OK || !master) return;
+	HS_CHANNELGROUP* master = nullptr;
+	if (HS_System_GetMasterChannelGroup(g_tga_system, &master) != HS_OK || !master) return;
 	unsigned long long clock = 0;
-	if (FMOD_ChannelGroup_GetDSPClock(master, &clock, nullptr) != FMOD_OK) return;
+	if (HS_ChannelGroup_GetDSPClock(master, &clock, nullptr) != HS_OK) return;
 	const unsigned long long n =
 		(unsigned long long)g_tga_rate * (unsigned long long)ms / 1000ULL;
-	FMOD_ChannelGroup_AddFadePoint(master, clock, 1.0f);
-	FMOD_ChannelGroup_AddFadePoint(master, clock + n, 0.0f);
+	HS_ChannelGroup_AddFadePoint(master, clock, 1.0f);
+	HS_ChannelGroup_AddFadePoint(master, clock + n, 0.0f);
 	/* NRT condition: enough update() calls to render the fade. */
 	int blok_adim = 2;
 	if (g_tga_block > 0) blok_adim = (int)(n / (unsigned long long)g_tga_block) + 2;
@@ -971,7 +972,7 @@ static void tga_master_fade_out(int ms) {
 	wall-clock milliseconds. The buffer depth is read rather than assumed. */
 	unsigned int tampon = 0;
 	int tampon_adet = 0;
-	FMOD_System_GetDSPBufferSize(g_tga_system, &tampon, &tampon_adet);
+	HS_System_GetDSPBufferSize(g_tga_system, &tampon, &tampon_adet);
 	int gecikme_ms = 0;
 	if (g_tga_rate > 0 && tampon > 0 && tampon_adet > 0)
 		gecikme_ms = (int)(1000.0 * (double)tampon * (double)tampon_adet / (double)g_tga_rate);
@@ -982,13 +983,13 @@ static void tga_master_fade_out(int ms) {
 	second of trailing silence - which pushed every level measurement's
 	trailing window into the fade and broke a test that had been correct. */
 	if (g_tga_nrt) {
-		for (int i = 0; i < blok_adim; i++) FMOD_System_Update(g_tga_system);
+		for (int i = 0; i < blok_adim; i++) HS_System_Update(g_tga_system);
 		return;
 	}
 	const int bekle_ms = 1;
 	int gecen_ms = 0;
 	while (gecen_ms < duvar_ms) {
-		FMOD_System_Update(g_tga_system);
+		HS_System_Update(g_tga_system);
 		std::this_thread::sleep_for(std::chrono::milliseconds(bekle_ms));
 		gecen_ms += bekle_ms;
 		/* Hard ceiling: a shutdown must never hang, whatever the clock does. */
@@ -1003,29 +1004,29 @@ static void tga_engine_shutdown() {
 	part of what the user hears and a capture that stopped before it would be
 	missing the one moment most likely to hold a seam. */
 	if (tga_capture_running()) tga_capture_stop();
-	/* Force-release anything still waiting on a fade: FMOD_System_Close would
+	/* Force-release anything still waiting on a fade: HS_System_Close would
 	invalidate those sounds and the pending entries would dangle. */
 	tga_drain_pending(true);
 	/* Release what is still attached, BEFORE Close takes it away silently. */
 	g_tga_live_at_shutdown = (unsigned int)g_tga_live_dsps.size();
-	/* DETACH FIRST. Measured: FMOD_DSP_Release on a DSP still attached to a
+	/* DETACH FIRST. Measured: HS_DSP_Release on a DSP still attached to a
 	playing channel does not destroy it even after an update - FMOD keeps it
 	while it is in the graph, and the destruction then happens inside
-	FMOD_System_Close, which does not invoke a plugin release callback. The
+	HS_System_Close, which does not invoke a plugin release callback. The
 	channel has to be taken out of the picture first. */
 	for (size_t i = 0; i < g_tga_live_dsps.size(); i++) {
-		if (g_tga_live_dsps[i].ch) FMOD_Channel_Stop(g_tga_live_dsps[i].ch);
+		if (g_tga_live_dsps[i].ch) HS_Channel_Stop(g_tga_live_dsps[i].ch);
 		if (g_tga_live_dsps[i].ch && g_tga_live_dsps[i].dsp)
-			FMOD_Channel_RemoveDSP(g_tga_live_dsps[i].ch, g_tga_live_dsps[i].dsp);
+			HS_Channel_RemoveDSP(g_tga_live_dsps[i].ch, g_tga_live_dsps[i].dsp);
 		/* Grup efektleri icin de ayni sira: once grafikten cikar, sonra birak. */
 		if (g_tga_live_dsps[i].grup && g_tga_live_dsps[i].dsp)
-			FMOD_ChannelGroup_RemoveDSP(g_tga_live_dsps[i].grup, g_tga_live_dsps[i].dsp);
-		if (g_tga_live_dsps[i].dsp) FMOD_DSP_Release(g_tga_live_dsps[i].dsp);
+			HS_ChannelGroup_RemoveDSP(g_tga_live_dsps[i].grup, g_tga_live_dsps[i].dsp);
+		if (g_tga_live_dsps[i].dsp) HS_DSP_Release(g_tga_live_dsps[i].dsp);
 	}
 	g_tga_live_dsps.clear();
-	FMOD_System_Update(g_tga_system);
-	FMOD_System_Close(g_tga_system);
-	FMOD_System_Release(g_tga_system);
+	HS_System_Update(g_tga_system);
+	HS_System_Close(g_tga_system);
+	HS_System_Release(g_tga_system);
 	g_tga_system = nullptr;
 	g_tga_rate = 0;
 	g_tga_block = 0;
@@ -1045,13 +1046,13 @@ static void tga_engine_shutdown() {
 static int tga_playing_channels() {
 	if (!g_tga_system) return 0;
 	int n = 0;
-	FMOD_System_GetChannelsPlaying(g_tga_system, &n, nullptr);
+	HS_System_GetChannelsPlaying(g_tga_system, &n, nullptr);
 	return n;
 }
 static int tga_real_channels() {
 	if (!g_tga_system) return 0;
 	int n = 0, gercek = 0;
-	FMOD_System_GetChannelsPlaying(g_tga_system, &n, &gercek);
+	HS_System_GetChannelsPlaying(g_tga_system, &n, &gercek);
 	return gercek;
 }
 
@@ -1073,20 +1074,20 @@ static int tga_real_channels() {
  * gaps. update is the game-thread cost of System::update. */
 static double tga_cpu_dsp() {
 	if (!g_tga_system) return 0.0;
-	FMOD_CPU_USAGE u{};
-	if (FMOD_System_GetCPUUsage(g_tga_system, &u) != FMOD_OK) return 0.0;
+	HS_CPU_USAGE u{};
+	if (HS_System_GetCPUUsage(g_tga_system, &u) != HS_OK) return 0.0;
 	return (double)u.dsp;
 }
 static double tga_cpu_update() {
 	if (!g_tga_system) return 0.0;
-	FMOD_CPU_USAGE u{};
-	if (FMOD_System_GetCPUUsage(g_tga_system, &u) != FMOD_OK) return 0.0;
+	HS_CPU_USAGE u{};
+	if (HS_System_GetCPUUsage(g_tga_system, &u) != HS_OK) return 0.0;
 	return (double)u.update;
 }
 static double tga_cpu_stream() {
 	if (!g_tga_system) return 0.0;
-	FMOD_CPU_USAGE u{};
-	if (FMOD_System_GetCPUUsage(g_tga_system, &u) != FMOD_OK) return 0.0;
+	HS_CPU_USAGE u{};
+	if (HS_System_GetCPUUsage(g_tga_system, &u) != HS_OK) return 0.0;
 	return (double)u.stream;
 }
 

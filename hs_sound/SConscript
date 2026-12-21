@@ -4,40 +4,16 @@ import os
 
 plugin_env = env.Clone()
 
-# FMOD and Steam Audio. phonon.h and the phonon library come from NVGT's own
-# dependency set (vcpkg port steam-audio-official, which ships Windows, macOS,
-# Linux, Android and iOS), so nothing is needed here for it.
+# HS Sound core: own mixer + SDL3 output, Steam Audio as the single
+# spatial brain. No FMOD anywhere: decoding is vendored open single-header
+# libraries under core/vendor (stb_vorbis, dr_mp3, dr_wav), the mixer and
+# effects are core/hs_core.h + core/hs_fx.h.
 #
-# FMOD is OURS to supply: its download requires an account, so a CI runner
-# cannot fetch it. The minimum set lives next to this plugin in ../fmod (see
-# fmod/SURUM.txt). That path is the same locally and on CI, which is the whole
-# point -- the previous version read it out of the NVGT tree ("FMOD Studio API
-# Windows"), a directory that only exists on a developer machine and only for
-# Windows.
-#
-# Headers are platform independent (verified: identical content on all three
-# platforms, only line endings differ), so there is one inc/ for everybody and
-# the library path is chosen per platform.
-fmod_root = os.path.join(env.Dir("#").abspath, "..", "tg_plugins", "fmod")
-if not os.path.isdir(fmod_root):
-	# Plugin tree copied into NVGT rather than sitting beside it: fall back to
-	# the directory this SConscript came from.
-	fmod_root = os.path.join(os.path.dirname(File("SConscript").srcnode().abspath), "..", "fmod")
-
-_plat = plugin_env["PLATFORM"]
-if _plat == "darwin":
-	fmod_lib_dir = "macos"
-	fmod_lib_name = "fmod"
-elif env.get("NVGT_TARGET", "") == "android":
-	fmod_lib_dir = "android-arm64"
-	fmod_lib_name = "fmod"
-else:
-	fmod_lib_dir = "windows-x64"
-	# Windows links against the import library, whose basename is fmod_vc.
-	fmod_lib_name = "fmod_vc"
-
-plugin_env.Append(CPPPATH = [os.path.join(fmod_root, "inc")])
-plugin_env.Append(LIBPATH = [os.path.join(fmod_root, "lib", fmod_lib_dir)])
+# SDL3 and phonon come from NVGT's own dependency set (windev/lindev):
+# headers are already on CPPPATH and libraries on LIBPATH via
+# build/osdev_sconscript.py. SDL3 is static there, so the plugin carries
+# its own copy; it initialises only the audio subsystem and pumps its own
+# events (see core/hs_core.h).
 
 # nvgt_plugin.h lives in src; scriptarray is needed for any string[] return.
 plugin_env.Append(CPPPATH = ['#ASAddon/plugin', '#src'])
@@ -50,13 +26,25 @@ phonon_libs = ["phonon", "mysofa", "pffft", "zs" if env.get("NVGT_TARGET", "") =
 # The static phonon logs through __android_log_print on Android, which lives in liblog (legacy_sound adds it the same way).
 if env.get("NVGT_TARGET", "") == "android": phonon_libs.append("log")
 
+# SDL3 static needs its platform system libraries. Most are already in
+# the inherited LIBS on Windows; setupapi/cfgmgr32/winhttp are ours
+# (winhttp is the radio transport on Windows, replacing the old net codec).
+sdl_libs = ["SDL3"]
+if plugin_env["PLATFORM"] == "win32":
+	sdl_libs += ["user32", "gdi32", "winmm", "imm32", "ole32", "oleaut32",
+		"version", "uuid", "advapi32", "setupapi", "cfgmgr32", "shell32",
+		"winhttp", "ws2_32", "crypt32", "bcrypt"]
+elif env.get("NVGT_TARGET", "") == "android":
+	sdl_libs += ["log", "android"]
+else:
+	sdl_libs += ["dl", "pthread", "m"]
+
 if plugin_env.get("no_shared_plugins", ARGUMENTS.get("no_shared_plugins", "0")) == "0":
-	libs = [fmod_lib_name] + phonon_libs + ["opus"]
-	if plugin_env["PLATFORM"] == "win32": libs += ["user32"]
+	libs = sdl_libs + phonon_libs + ["opus"]
 	plugin_env.SharedLibrary(env["PLUGIN_DEST_DIR"] + "/hs_sound", ["hs_sound.cpp", scriptarray], LIBS = libs)
 
 static = plugin_env.Object("hs_sound_static", "hs_sound.cpp",
 	CPPDEFINES = list(plugin_env["CPPDEFINES"]) + [("NVGT_PLUGIN_STATIC", "hs_sound")])
 static = plugin_env.StaticLibrary("#build/lib/hs_sound", [static])
-static = [static, fmod_lib_name] + phonon_libs + ["opus"]
+static = [static] + sdl_libs + phonon_libs + ["opus"]
 Return("static")
