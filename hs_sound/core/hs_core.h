@@ -419,6 +419,7 @@ struct HS_SYSTEM {
 	SDL_AudioStream* out_stream = nullptr;
 	SDL_AudioDeviceID out_device = 0;
 	SDL_AudioStream* rec_stream = nullptr;
+	void* wasapi_state = nullptr;
 	HS_SOUND* rec_sound = nullptr;
 	bool sdl_audio_init = false;
 #endif
@@ -857,7 +858,13 @@ static void SDLCALL sdl_out_cb(void* userdata, SDL_AudioStream* stream,
    reason (New World, 2026-12-21), so every failure path records
    exactly what SDL said. */
 static std::string g_hs_last_output_error;
+#include "hs_wasapi.h"
 static bool sdl_open_output(HS_SYSTEM* sys) {
+#if defined(_WIN32)
+	/* SDL3 in NVGT's windev set has no Windows audio backend;
+	   WASAPI direct is the Windows output (hs_wasapi.h). */
+	return wasapi_open_output(sys);
+#endif
 	if (!sys->sdl_audio_init) {
 		SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "512");
 		if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {
@@ -926,6 +933,9 @@ static bool sdl_open_output(HS_SYSTEM* sys) {
 	return false;
 }
 static void sdl_close_output(HS_SYSTEM* sys) {
+#if defined(_WIN32)
+	wasapi_close_output(sys);
+#endif
 	if (sys->out_stream) {
 		SDL_DestroyAudioStream(sys->out_stream);
 		sys->out_stream = nullptr;
