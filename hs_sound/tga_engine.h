@@ -208,6 +208,15 @@ struct tga_pending_release {
 	pass-through fallback (six legs zero) and split blocks (the DSP always gets
 	exactly 512 samples). */
 	unsigned long long dur_saati;
+	/* Play sequence of the channel this entry was parked for.
+	 * Channels are pooled and recycled: a fading one-shot that
+	 * ends naturally can be handed to a NEW sound before this
+	 * entry drains, and stopping/pausing by raw pointer then
+	 * kills the new sound after about one block (bug report
+	 * 2026-12-21: pos=10 ms, playing=false; repetition without
+	 * stop()/close() failing 9/10). The drain only acts when
+	 * the sequence still matches. */
+	unsigned long long seq = 0;
 };
 static std::vector<tga_pending_release> g_tga_pending;
 
@@ -225,6 +234,7 @@ static std::vector<tga_pending_release> g_tga_pending;
 struct tga_pending_pause {
 	HS_CHANNEL* ch;
 	unsigned long long saat;
+	unsigned long long seq = 0; /* see tga_pending_release::seq */
 };
 /* Duraklatma fade uzunlugu, ms. Stop'un 10 ms'sinden AYRI: duraklatmada
 fade suresi bildirilen konuma dogrudan ekleniyor (kanal o kadar calmaya
@@ -513,7 +523,7 @@ static void tga_pause_vadesi_gelenler() {
 		HS_ChannelGroup_GetDSPClock(mg, &simdi, nullptr) == HS_OK;
 	for (size_t i = 0; i < g_tga_pending_pause.size(); ) {
 		if (!saat_var || simdi >= g_tga_pending_pause[i].saat) {
-			if (g_tga_pending_pause[i].ch) HS_Channel_SetPaused(g_tga_pending_pause[i].ch, true);
+			if (g_tga_pending_pause[i].ch) if (g_tga_pending_pause[i].ch->play_seq == g_tga_pending_pause[i].seq) HS_Channel_SetPaused(g_tga_pending_pause[i].ch, true);
 			g_tga_pending_pause.erase(g_tga_pending_pause.begin() + i);
 		} else {
 			i++;
@@ -545,7 +555,7 @@ static void tga_drain_pending(bool zorla) {
 		for (size_t i = 0; i < g_tga_pending_pause.size(); ) {
 			if (zorla || !saat_var || simdi >= g_tga_pending_pause[i].saat) {
 				if (g_tga_pending_pause[i].ch) {
-					HS_Channel_SetPaused(g_tga_pending_pause[i].ch, true);
+					if (g_tga_pending_pause[i].ch->play_seq == g_tga_pending_pause[i].seq) HS_Channel_SetPaused(g_tga_pending_pause[i].ch, true);
 				}
 				g_tga_pending_pause.erase(g_tga_pending_pause.begin() + i);
 			} else {
@@ -573,7 +583,7 @@ static void tga_drain_pending(bool zorla) {
 			for (size_t i = 0; i < g_tga_pending.size(); i++) {
 				if (!g_tga_pending[i].ch || !g_tga_pending[i].dur_saati) continue;
 				if (zorla || simdi >= g_tga_pending[i].dur_saati) {
-					HS_Channel_Stop(g_tga_pending[i].ch);
+					if (g_tga_pending[i].ch->play_seq == g_tga_pending[i].seq) HS_Channel_Stop(g_tga_pending[i].ch);
 					g_tga_pending[i].dur_saati = 0;
 				}
 			}
@@ -582,7 +592,7 @@ static void tga_drain_pending(bool zorla) {
 			them playing forever. */
 			for (size_t i = 0; i < g_tga_pending.size(); i++) {
 				if (g_tga_pending[i].ch && g_tga_pending[i].dur_saati) {
-					HS_Channel_Stop(g_tga_pending[i].ch);
+					if (g_tga_pending[i].ch->play_seq == g_tga_pending[i].seq) HS_Channel_Stop(g_tga_pending[i].ch);
 					g_tga_pending[i].dur_saati = 0;
 				}
 			}
@@ -676,6 +686,7 @@ static void tga_drain_pending(bool zorla) {
 			HS_BOOL p = 0;
 			if (g_tga_pending[i].dur_saati) bitti = false;
 			else if (!g_tga_pending[i].ch) bitti = true;
+			else if (g_tga_pending[i].ch->play_seq != g_tga_pending[i].seq) bitti = true;
 			else if (HS_Channel_IsPlaying(g_tga_pending[i].ch, &p) != HS_OK || !p) bitti = true;
 		}
 		if (bitti) {

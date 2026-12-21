@@ -498,7 +498,7 @@ static void tga_fx_kanaldan_park_et(std::vector<tga_fx_kayit>& liste, HS_CHANNEL
 	for (size_t i = 0; i < liste.size(); i++) {
 		if (!liste[i].dsp) continue;
 		tga_live_dsp_remove(liste[i].dsp);
-		g_tga_pending.push_back(tga_pending_release{ nullptr, liste[i].dsp, ch, 0 });
+		g_tga_pending.push_back(tga_pending_release{ nullptr, liste[i].dsp, ch, 0, ch ? ch->play_seq : 0 });
 		liste[i].dsp = nullptr;
 	}
 }

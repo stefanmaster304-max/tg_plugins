@@ -266,8 +266,16 @@ struct tga_sound {
 					snd = nullptr;
 					return false;
 				}
-				g_tga_akis_sayisi.fetch_add(1, std::memory_order_relaxed);
-				tga_akis_kaydet(snd);
+				/* The core may have decoded a short sound whole
+				 * into memory despite the stream request
+				 * (duration decides, hs_core.h); count and
+				 * register what was actually created. */
+				if (snd->is_stream) {
+					g_tga_akis_sayisi.fetch_add(1, std::memory_order_relaxed);
+					tga_akis_kaydet(snd);
+				} else {
+					g_tga_ornek_sayisi.fetch_add(1, std::memory_order_relaxed);
+				}
 				path = p;
 				nesil = g_tga_generation;
 				return true;
@@ -313,9 +321,9 @@ struct tga_sound {
 			snd = nullptr;
 			return false;
 		}
-		(akit_l ? g_tga_akis_sayisi : g_tga_ornek_sayisi)
+		(snd->is_stream ? g_tga_akis_sayisi : g_tga_ornek_sayisi)
 			.fetch_add(1, std::memory_order_relaxed);
-		if (akit_l) tga_akis_kaydet(snd);
+		if (snd->is_stream) tga_akis_kaydet(snd);
 		path = p;
 		nesil = g_tga_generation;
 		return true;
@@ -544,7 +552,7 @@ struct tga_sound {
 			stop();
 			if (snd) {
 				tga_akis_sil(snd);
-				g_tga_pending.push_back(tga_pending_release{ snd, nullptr, ch, 0 });
+				g_tga_pending.push_back(tga_pending_release{ snd, nullptr, ch, 0, ch->play_seq });
 				snd = nullptr;
 			}
 		}
@@ -860,12 +868,12 @@ struct tga_sound {
 			/* Leaves the live list and joins the pending one: ownership moves,
 			it is never in both. */
 			tga_live_dsp_remove(dsp);
-			g_tga_pending.push_back(tga_pending_release{ nullptr, dsp, channel, dur_saati });
+			g_tga_pending.push_back(tga_pending_release{ nullptr, dsp, channel, dur_saati, channel->play_seq });
 			dsp = nullptr;
 		} else if (dur_saati) {
 			/* No DSP to hand over, but the channel still owes a fade: it has
 			to reach the drain or it would play its fade tail forever. */
-			g_tga_pending.push_back(tga_pending_release{ nullptr, nullptr, channel, dur_saati });
+			g_tga_pending.push_back(tga_pending_release{ nullptr, nullptr, channel, dur_saati, channel->play_seq });
 		}
 		/* THE EFFECTS GO THE SAME WAY as the spatialiser: attached to a
 		channel that is still fading, so they cannot be released here. Their
@@ -930,7 +938,7 @@ struct tga_sound {
 			/* The pause itself waits for the fade. Until then the channel is
 			still running, which is what makes the fade audible at all. */
 			tga_pause_iptal(channel);
-			g_tga_pending_pause.push_back(tga_pending_pause{ channel, parentclock + n });
+			g_tga_pending_pause.push_back(tga_pending_pause{ channel, parentclock + n, channel->play_seq });
 			/* The pause is reported as done from here, although FMOD will not
 			be told for another 10 ms. A caller that just asked for a pause
 			means the sound is paused; answering "not yet" would be a detail

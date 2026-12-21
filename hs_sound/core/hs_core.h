@@ -383,6 +383,10 @@ struct HS_CHANNEL {
 	double source_pos = 0.0; /* frames, for position reporting */
 	bool ended = false;
 	bool virtualised = false;
+	/* Play order, for real-voice ranking tie-breaks: at equal score the
+	 * newest voice wins, so a fresh player/UI sound is never the one
+	 * virtualised by an older voice of the same loudness. */
+	unsigned long long play_seq = 0;
 	/* Silent-DSP skipping: blocks rendered through the chain while
 	 * paused/virtualised/ended, and whether the chain is now being
 	 * skipped because its tail measured silent (render_channel). */
@@ -414,6 +418,7 @@ struct HS_SYSTEM {
 	 * the offline renderer allocate nothing per block. ranked is
 	 * only touched under mutex in render_block. */
 	std::vector<HS_CHANNEL*> ranked_scratch;
+	unsigned long long next_play_seq = 1;
 	std::vector<float> update_buf;
 	std::vector<int16_t> update_pcm;
 	/* Offline wav writer. */
@@ -675,6 +680,37 @@ static void render_channel(HS_SYSTEM* sys, HS_CHANNEL* ch, int frames,
 				ch->pitch_target * parent_pitch;
 			ch->rs.pos += step * frames;
 			ch->source_pos = ch->rs.pos;
+			/* A virtualised one-shot must still END when its
+			 * position passes the source length. It never did:
+			 * measured 2026-12-21, 20/20 quiet one-shots past
+			 * the 64-voice cap were still "playing" 4 s after a
+			 * 1.5 s sound, so voices (and pool slots, which
+			 * recycle on playing==false) leaked for the whole
+			 * session and the active count only grew, pushing
+			 * ever more sounds -- the player's included -- into
+			 * virtualisation. Loops wrap (memory) or keep their
+			 * absolute stream cursor; they end only by stop. */
+			HS_SOUND* vs = ch->sound;
+			int64_t vlen = -1;
+			if (!vs->is_stream && !vs->openuser && vs->channels > 0)
+				vlen = (int64_t)(vs->pcm.size() / (size_t)vs->channels);
+			else if (vs->is_stream && !vs->openuser)
+				vlen = vs->length_frames;
+			if (vlen > 0) {
+				if (ch->mode & HS_LOOP_NORMAL) {
+					if (!vs->is_stream && ch->rs.pos >= (double)vlen)
+						ch->rs.pos = std::fmod(ch->rs.pos, (double)vlen);
+				} else if (ch->rs.pos >= (double)vlen) {
+					ch->ended = true;
+					ch->playing.store(false);
+				}
+			} else if (vs->is_stream && !vs->openuser
+					&& vs->stream_eof.load()
+					&& !(ch->mode & HS_LOOP_NORMAL)
+					&& ch->rs.pos >= (double)vs->sring_written.load()) {
+				ch->ended = true;
+				ch->playing.store(false);
+			}
 		}
 		/* Paused/virtualised/ended: the DSP chain runs on silence
 		 * only while its tail is measurably alive. It used to run
@@ -914,7 +950,15 @@ static void render_block(HS_SYSTEM* sys, float* out, int frames) {
 	std::lock_guard<std::recursive_mutex> lk(sys->mutex);
 	unsigned long long block_clock = sys->clock.load();
 	/* Real-voice cap: loudest software_channels voices render, the
-	 * rest virtualise. Re-ranked per block; hysteresis via volume. */
+	 * rest virtualise. Re-ranked per block; hysteresis via volume.
+	 * Score is not raw volume: a one-shot (footstep, wall, door,
+	 * inventory, camera -- the player's own sounds) counts 4x its
+	 * volume against an established loop (ambience, music, world
+	 * machines), because the loop is still there next block and the
+	 * one-shot, once virtualised, is gone for its whole length --
+	 * exactly the cuts Jardel reported on 2026-12-21 while ambience
+	 * and signs kept sounding. A truly quiet distant one-shot still
+	 * loses to a loud loop. Ties go to the newest voice. */
 	{
 		int active = 0;
 		for (HS_CHANNEL* ch : sys->channels)
@@ -929,10 +973,16 @@ static void render_block(HS_SYSTEM* sys, float* out, int frames) {
 			for (HS_CHANNEL* ch : sys->channels)
 				if (!ch->paused.load() && !ch->stopped.load() && !ch->ended)
 					ranked.push_back(ch);
+			auto voice_score = [](HS_CHANNEL* c) {
+				float w = (c->mode & HS_LOOP_NORMAL) ? 1.0f : 4.0f;
+				return c->volume_target * w;
+			};
 			std::nth_element(ranked.begin(),
 				ranked.begin() + sys->software_channels, ranked.end(),
-				[](HS_CHANNEL* a, HS_CHANNEL* b) {
-					return a->volume_target > b->volume_target;
+				[&](HS_CHANNEL* a, HS_CHANNEL* b) {
+					float sa = voice_score(a), sb = voice_score(b);
+					if (sa != sb) return sa > sb;
+					return a->play_seq > b->play_seq;
 				});
 			for (size_t i = 0; i < ranked.size(); i++)
 				ranked[i]->virtualised =
@@ -1715,6 +1765,28 @@ static HS_RESULT create_sound_impl(HS_SYSTEM* sys, const char* name,
 		s->channels = s->decoder->channels();
 		s->rate = s->decoder->sample_rate();
 		s->length_frames = s->decoder->length_frames();
+		/* DURATION DECIDES, NOT FILE SIZE (Jardel, 2026-12-21,
+		 * attempt 1/5). The caller asks to stream by size alone
+		 * (64 KiB threshold in tga_sound.h), so a heavy but SHORT
+		 * sound -- inventory, camera, a door, a long footstep --
+		 * became a stream: a 400 ms ring, a decode thread spawned
+		 * per trigger, and an underrun hold that turns any decode
+		 * stall into an audible gap in a sound that is over in a
+		 * second or two. A sound of a few seconds is decoded
+		 * WHOLE into memory here and plays to its end with no
+		 * thread and no ring, whatever its file size or the
+		 * caller's stream flag; only genuinely long material
+		 * (music, ambience, radio) streams. force_stream is the
+		 * network path (CreateStream): its length is unknown and
+		 * it always streams. The PCM byte cap keeps an exotic
+		 * high-rate/multichannel short file from ballooning. */
+		if (stream && !force_stream && s->length_frames > 0
+				&& s->rate > 0 && s->channels > 0
+				&& s->length_frames <= (int64_t)s->rate * 8
+				&& (unsigned long long)s->length_frames
+					* (unsigned long long)s->channels
+					* sizeof(float) <= 16ull * 1024 * 1024)
+			stream = false;
 		s->is_stream = stream;
 		if (!stream) {
 			/* Sample: decode fully now (load path). */
@@ -1803,6 +1875,29 @@ static HS_RESULT HS_Sound_Unlock(HS_SOUND* /*s*/, void* /*p1*/,
 	return HS_OK;
 }
 
+/* Restart a stream decoder at frame 0 and refill the ring.
+ * A short stream reaches EOF during prefill/decode-thread fill,
+ * often before play_looped() sets loop mode, and the decode
+ * thread then exits: the ring holds the whole file once and a
+ * looping channel ended at EOF instead of looping (bug report
+ * 2026-12-21, stream()+play_looped() on short .ogg, 0/5). The
+ * same exhausted stream replayed without close() started at
+ * the read cursor == written and ended immediately at pos 0.
+ * Reviving here makes both play paths start from real audio. */
+static void hs_restart_stream(HS_SOUND* s) {
+	if (!s || !s->is_stream || s->openuser || !s->decoder) return;
+	s->decode_stop.store(true);
+	s->decode_cv.notify_all();
+	if (s->decode_thread.joinable()) s->decode_thread.join();
+	s->decoder->seek_frame(0);
+	s->sring_written.store(0);
+	s->sring_read.store(0);
+	s->stream_eof.store(false);
+	s->stream_base_frame = 0;
+	s->decode_stop.store(false);
+	hscore::stream_decode_some(s, s->sring_cap / 2);
+	if (!s->decode_sync) hscore::start_decode_thread(s);
+}
 static HS_RESULT HS_System_PlaySound(HS_SYSTEM* sys, HS_SOUND* sound,
 		HS_CHANNELGROUP* group, HS_BOOL paused, HS_CHANNEL** out) {
 	if (!sys || !sound) return HS_ERR_INVALID_PARAM;
@@ -1844,13 +1939,20 @@ static HS_RESULT HS_System_PlaySound(HS_SYSTEM* sys, HS_SOUND* sound,
 		sys->channels.push_back(ch);
 	}
 	ch->sound = sound;
+	ch->play_seq = sys->next_play_seq++;
 	ch->group = group ? group : sys->master;
 	ch->paused.store(paused != 0);
 	ch->playing.store(true);
 	ch->rs.pos = 0;
 	ch->rs.pitch_smooth = 1.0f;
 	if (sound->is_stream && !sound->openuser) {
-		/* A fresh play of a stream starts at the ring read cursor. */
+		/* A fresh play of a stream starts at the ring read
+		 * cursor -- unless the stream is exhausted (EOF and
+		 * the cursor caught the writer), in which case it
+		 * restarts from frame 0 instead of ending at once. */
+		if (sound->stream_eof.load()
+				&& sound->sring_read.load() >= sound->sring_written.load())
+			hs_restart_stream(sound);
 		ch->rs.pos = (double)sound->sring_read.load();
 	}
 	if (sound->openuser && sound->ex.pcmreadcallback) {
@@ -1946,9 +2048,20 @@ static HS_RESULT HS_Channel_SetChannelGroup(HS_CHANNEL* ch,
 static HS_RESULT HS_Channel_SetMode(HS_CHANNEL* ch, HS_MODE mode) {
 	if (!ch) return HS_ERR_INVALID_PARAM;
 	ch->mode = mode;
-	if (ch->sound && ch->sound->is_stream && !ch->sound->openuser)
-		ch->sound->loop_stream.store(
-			(mode & HS_LOOP_NORMAL) != 0);
+	if (ch->sound && ch->sound->is_stream && !ch->sound->openuser) {
+		bool loop = (mode & HS_LOOP_NORMAL) != 0;
+		ch->sound->loop_stream.store(loop);
+		/* Loop asked after the decoder already hit EOF (short
+		 * file, decode thread gone): revive it so the loop
+		 * actually loops instead of ending at the ring end. */
+		if (loop && ch->sound->stream_eof.load()) {
+			hs_restart_stream(ch->sound);
+			ch->rs.pos = 0;
+			ch->source_pos = 0;
+			ch->ended = false;
+			ch->playing.store(true);
+		}
+	}
 	return HS_OK;
 }
 static HS_RESULT HS_Channel_GetMode(HS_CHANNEL* ch, HS_MODE* mode) {
