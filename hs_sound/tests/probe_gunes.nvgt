@@ -1,0 +1,45 @@
+#pragma namespace sound upcoming
+#pragma plugin hs_sound
+#pragma console
+
+/* DOES MOVING THE SUN TO distpool ACTUALLY FIX ITS SENSITIVITY?
+ *
+ * The claim made when the change was written: the sun used to sit at 30 units
+ * in a pool whose range is 125, so ten steps moved its level by 8 dB; at 600
+ * units in distpool's 2500 unit range the same ten steps move it by 0.4 dB,
+ * while the LEVEL stays where it was. Both halves are arithmetic from legacy's
+ * law, and both are worth measuring rather than asserting - the level because
+ * the point was not to make the sun louder, the sensitivity because that is
+ * the whole reason for the change.
+ *
+ * FOUR RENDERS, two pairs ten units apart:
+ *   eski_30 / eski_40    volume_step 1.00, the old configuration
+ *   yeni_600 / yeni_610  volume_step 0.05, distpool's
+ * The within-pair difference is the sensitivity; the across-pair difference is
+ * whether the loudness was preserved. */
+
+void render(string ad, double d, double volume_step)
+{
+if (!tga_engine_init_offline("out/gunes_" + ad + ".wav")) { println("NRT yok"); return; }
+tga_set_listener(0,0,0,0);
+sound s;
+s.load("audio/tone440_st_48k_10s.wav");
+s.volume = 0.0;
+/* Straight out along +x so the HRTF direction is identical in all four and
+only the distance differs. */
+s.set_position(0, 0, 0, d, 0, 0, 0, 1.0, volume_step);
+s.play();
+tga_render(400);
+tga_engine_shutdown();
+println("  " + ad + ": " + d + " birim, volume_step " + volume_step);
+}
+
+void main()
+{
+println("eski: p havuzu, menzil 125   yeni: distpool, menzil 2500");
+println("");
+render("eski_30", 30, 1.0);
+render("eski_40", 40, 1.0);
+render("yeni_600", 600, 0.05);
+render("yeni_610", 610, 0.05);
+}

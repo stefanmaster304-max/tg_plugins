@@ -1,0 +1,113 @@
+#pragma namespace sound upcoming
+#pragma plugin hs_sound
+#pragma console
+
+/* REGRESSION: 20 kaynak, 20 yon, menzile girip cikma, menzil disinda farkli
+zamanlarda acilip kapanma, hepsi birden.
+
+NEDEN ONEMLI: tek tek duyulmayan kaynaklar TOPLANIR. Yirmi kaynak her biri
+-40 dB'de olsa toplami -14 dB eder, yani duyulur. Bir menzil sinirinin
+gercekten sifir olup olmadigi ancak coklu yukte anlasilir; tek kaynakla
+olculen \"sessiz\" bu soruyu cevaplamaz.
+
+Ayrica bu test yuk altinda baska seyleri de sinaniyor: 20 ayri binaural
+efekt, 20 DSP, ve menzil disinda surekli acilip kapanan seslerle
+geciktirilmis serbest birakma listesinin cirpinmasi.
+
+Dort asama, her biri ayri dosyaya render ediliyor:
+  A  20 kaynak, hepsi menzil DISINDA (300 birim), hepsi caliyor -> TAM SESSIZ
+  B  ayni 20 kaynak menzile tasiniyor (10 birim)              -> gur
+  C  hepsi tekrar menzil disina                                -> TAM SESSIZ
+  D  menzil disinda farkli zamanlarda ac/kapat cirpintisi      -> TAM SESSIZ
+
+Konumlar deterministik: 20 yon dairede esit araliklarla, ucte biri yukari,
+ucte biri asagi, ucte biri yatay. RNG yok -- ayni kosu ayni ornekleri
+uretmeli, yoksa olcum tekrarlanamaz. */
+
+const int ADET=20;
+sound@[] sesler(ADET);
+
+void konumla(double mesafe)
+{
+for(int i=0;i<ADET;i++)
+{
+double a=6.2831853*i/ADET;
+double yuk=0;
+if(i%3==1) yuk=0.5;
+else if(i%3==2) yuk=-0.5;
+double yatay=mesafe;
+sesler[i].set_position(yatay*sin(a), yatay*cos(a), mesafe*yuk);
+}
+}
+
+void kur()
+{
+for(int i=0;i<ADET;i++)
+{
+@sesler[i]=sound();
+sesler[i].load("audio/tone440_st_48k.wav");
+sesler[i].volume=-6.0;
+}
+}
+
+void kapat()
+{
+for(int i=0;i<ADET;i++) sesler[i].close();
+}
+
+void main()
+{
+/* A -- hepsi menzil disinda, hepsi caliyor */
+tga_engine_init_offline("out/08c_A.wav");
+tga_set_listener(0,0,0,0);
+kur();
+konumla(300.0);
+for(int i=0;i<ADET;i++) sesler[i].play();
+tga_render(300);
+kapat();
+tga_engine_shutdown();
+
+/* B -- ayni kaynaklar menzilin icinde */
+tga_engine_init_offline("out/08c_B.wav");
+tga_set_listener(0,0,0,0);
+kur();
+konumla(10.0);
+for(int i=0;i<ADET;i++) sesler[i].play();
+tga_render(300);
+kapat();
+tga_engine_shutdown();
+
+/* C -- menzile girip tekrar cikma; son durum menzil disi */
+tga_engine_init_offline("out/08c_C.wav");
+tga_set_listener(0,0,0,0);
+kur();
+konumla(10.0);
+for(int i=0;i<ADET;i++) sesler[i].play();
+tga_render(200);
+konumla(300.0);
+/* Interpolasyonun oturmasi icin bolca zaman: gecis ~300 ms suruyor. */
+tga_render(600);
+kapat();
+tga_engine_shutdown();
+
+/* D -- menzil disinda farkli zamanlarda ac/kapat cirpintisi */
+tga_engine_init_offline("out/08c_D.wav");
+tga_set_listener(0,0,0,0);
+kur();
+konumla(300.0);
+for(int tur=0;tur<4;tur++)
+{
+for(int i=0;i<ADET;i++)
+{
+/* Her ses kendi turunda baslayip kendi turunda duruyor, yani
+baslangiclar ve bitisler farkli bloklara dagiliyor. */
+if((i+tur)%3==0) sesler[i].play();
+else if((i+tur)%3==1) sesler[i].stop();
+}
+tga_render(120);
+}
+kapat();
+tga_engine_shutdown();
+
+println("render edildi");
+}

@@ -1,0 +1,109 @@
+#pragma namespace sound upcoming
+#pragma plugin hs_sound
+#pragma console
+
+/* CAN THE PENDING LIST GROW WITHOUT BOUND, and does anything stay behind?
+ *
+ * The time budget ends a drain call early, which is the whole point - but it
+ * means the drain has a THROUGHPUT, and a game that closes sounds faster than
+ * that throughput would accumulate entries forever. That is the one real risk
+ * the budget introduces, and it is a measurement, not an argument: run a
+ * sustained close rate against one drain call per frame and watch the list.
+ *
+ * Two outcomes look different and cannot be confused:
+ *   a PLATEAU   the drain keeps up; the list holds roughly
+ *               (close rate x fade latency) entries and stops growing
+ *   LINEAR GROWTH  the close rate exceeds throughput; the list is a leak
+ *
+ * A plateau is expected even when the drain wins easily, because a closed
+ * sound fades for 10 ms before it is eligible to be released - so entries
+ * are always in flight. The number to read is whether the plateau holds from
+ * the first hundred frames to the last.
+ *
+ * Device mode on purpose: in NRT, tga_render(n) runs n drains, so the drain
+ * gets n chances per "frame" and the question cannot be asked. Here one frame
+ * is one tga_update(), exactly as the game does it. */
+
+/* THE SOUND IS THE 96 KB MONO TONE, not the 1.9 MB ten-second stereo one.
+This probe deliberately drives the close rate past what the drain can absorb,
+and every pending entry holds its sound memory: with the big sound at 50
+closes per frame the list reached 22,000 entries, about 42 GB, and the machine
+locked up. The engine now has a ceiling that would stop that, but a probe
+whose whole job is to find the limit should not also be the heaviest possible
+way to find it. */
+const int KARE = 600;
+const int ORNEK = 100;
+
+void olc(int hiz)
+{
+sound@[] canli(hiz);
+for (int i = 0; i < hiz; i++) @canli[i] = null;
+
+int[] ornekler;
+int en_yuksek = 0;
+int basarisiz = 0;
+
+for (int k = 0; k < KARE; k++)
+{
+/* Close last frame's sounds and start the same number again: a steady
+churn at exactly `hiz` closes per frame. */
+for (int i = 0; i < hiz; i++)
+{
+if (canli[i] !is null) canli[i].close();
+@canli[i] = sound();
+if (!canli[i].load("audio/tone440_mono_48k.wav")) basarisiz++;
+canli[i].volume = -60.0;
+canli[i].set_position(20, 0, 0);
+canli[i].play();
+}
+/* ONE drain call, as a game frame gets. */
+tga_update();
+int simdi = tga_pending_size();
+if (simdi > en_yuksek) en_yuksek = simdi;
+if ((k + 1) % ORNEK == 0) ornekler.insert_last(simdi);
+wait(5);
+}
+
+/* Then stop closing and let it drain, to see whether a list built under
+pressure still empties completely. */
+for (int i = 0; i < hiz; i++) if (canli[i] !is null) canli[i].close();
+uint64 t0 = ticks();
+int kare = 0;
+while ((tga_live_now() > 0 || tga_pending_size() > 0) && kare < 4000)
+{
+tga_update();
+wait(5);
+kare++;
+}
+uint64 bosalt_ms = ticks() - t0;
+
+string s = "";
+for (uint i = 0; i < ornekler.length(); i++) s += " " + ornekler[i];
+println("");
+println("  kare basina " + hiz + " kapanma");
+println("     sira her " + ORNEK + " karede:" + s);
+println("     en yuksek sira      " + en_yuksek);
+println("     sonra tam bosalma   " + bosalt_ms + " ms / " + kare + " kare");
+println("     KALAN canli DSP     " + tga_live_now() + "   bekleyen " + tga_pending_size());
+/* THROUGHPUT IS BUDGET DIVIDED BY PER-RELEASE COST, so the plateau above is
+only as reassuring as this number is small. */
+println("     tek birakma         ort " + tga_snd_rel_us_avg() + " us, en kotu " + tga_snd_rel_us_max() + " us");
+println("     BASARISIZ yukleme    " + basarisiz);
+println("     bosaltma cagrisi    ort " + tga_drain_us_avg() + " us, en kotu " + tga_drain_us_max() + " us");
+}
+
+void main()
+{
+tga_set_max_channels(4093);
+tga_set_software_channels(512);
+if (!tga_engine_init()) { println("motor kurulamadi"); return; }
+tga_set_listener(0, 0, 0, 0);
+tga_drain_stats_reset();
+println("butce " + tga_get_drain_budget() + " us, ust sinir " + tga_get_drain_limit());
+
+olc(50);
+
+println("");
+tga_engine_shutdown();
+println("kapanistan sonra canli " + tga_live_at_shutdown());
+}

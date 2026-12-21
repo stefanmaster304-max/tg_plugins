@@ -1,0 +1,107 @@
+#pragma namespace sound upcoming
+#pragma plugin hs_sound
+#pragma console
+
+/* FAZ 2 KULAK TESTI -- mesafe, gercek ses kartindan.
+
+Model: referans mesafe 15'e kadar tam seviye, sonrasinda ters mesafe
+(1/r, 15'te normalize). Olculen kazanclar: 2/10/15 birim 1.0, 30 birim 0.5,
+50 birim 0.3, 100 birim 0.15.
+
+Dinlerken iki sey onemli:
+  * yaklasma/uzaklasma PURUZSUZ mu. Kazanci Steam Audio uyguluyor ve kendisi
+    interpole ediyor; olcumde ani bir 2->50 birim sicramasi bile basamak
+    uretmedi (en buyuk atlama 0.0124, sinyalin mesru maksimumu 0.0144).
+    Duyulan bir basamak varsa olcumun gormedigi bir yerdedir.
+  * 15 birimin ICINDE seviye sabit kalmali -- orada mesafe zayiflatmasi yok,
+    degisen tek sey yon. */
+
+sound@ s;
+
+void kur()
+{
+@s=sound();
+s.load("audio/tone440_st_48k_10s.wav");
+s.volume=-3.0;
+}
+
+void main()
+{
+if(!tga_engine_init())
+{
+println("motor kurulamadi");
+return;
+}
+tga_set_listener(0,0,0,0);
+println("referans mesafe: "+tga_get_rolloff());
+println("");
+
+println("1) sabit mesafeler, hepsi onde -- her biri 1.1 saniye");
+double[] m={5.0,15.0,30.0,50.0,100.0,200.0,219.0,220.0,300.0};
+for(uint i=0;i<m.length();i++)
+{
+kur();
+s.set_position(0,m[i],0);
+println("  "+m[i]+" birim  (kazanc "+tga_distance_attenuation(0,m[i],0)+")");
+s.play();
+wait(1100);
+s.stop();
+wait(150);
+s.close();
+}
+
+println("");
+wait(600);
+println("2) yaklasma: 260 -> 2 birim, 9 saniye -- SESSIZLIKTEN");
+kur();
+s.set_position(0,260,0);
+s.play();
+for(int i=0;i<560;i++)
+{
+double t=i/560.0;
+s.set_position(0, 260.0-258.0*t, 0);
+wait(16);
+}
+s.stop();
+wait(200);
+s.close();
+
+println("");
+wait(600);
+println("3) uzaklasma: 2 -> 260 birim, 9 saniye -- SESSIZLIGE kadar");
+/* Maksimum mesafe 220, yani ses 220'de tam sifira iniyor ve son ~2.5 saniye
+boyunca HICBIR SEY duyulmamali. Sizinti varsa orada duyulur. */
+kur();
+s.set_position(0,2,0);
+s.play();
+for(int i=0;i<560;i++)
+{
+double t=i/560.0;
+s.set_position(0, 2.0+258.0*t, 0);
+wait(16);
+}
+s.stop();
+wait(200);
+s.close();
+
+println("");
+wait(600);
+println("4) sabit 10 birim mesafede bas etrafinda tur -- seviye SABIT kalmali");
+kur();
+s.set_position(10,0,0);
+s.play();
+double a=0;
+for(int i=0;i<375;i++)
+{
+a+=0.0168;
+s.set_position(10*sin(a), 10*cos(a), 0);
+wait(16);
+}
+s.stop();
+wait(200);
+s.close();
+
+println("");
+println("bitti");
+tga_engine_shutdown();
+}

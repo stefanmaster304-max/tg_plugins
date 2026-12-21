@@ -1,0 +1,66 @@
+#pragma namespace sound upcoming
+#pragma plugin hs_sound
+#pragma console
+#include "_harness.nvgt"
+
+/* THE CAPTURE HAS TO BE CHECKED BEFORE IT IS BELIEVED.
+
+Capture exists because the artefact the user hears was only ever described by
+one recording, made on the old engine, and tg_audio had no equivalent - so
+every device-side claim rested on hearing instead of measurement. But an
+instrument that can fabricate its own artefact is worse than no instrument:
+a dropped block, a half-written block or a wrong header all read exactly like
+the defect being hunted.
+
+Offline is where it can be checked, because the NRT wavwriter output is known
+good. The capture taps the tail of the master group, so the two files are the
+same signal and must agree sample for sample. If the capture cannot reproduce
+a file FMOD wrote itself, nothing it records on the device means anything.
+
+Three things are asserted: that it recorded something, that it dropped
+nothing, and that what it recorded is identical to the reference. The drop
+count matters most - it is the one failure that would otherwise be silent. */
+
+void main()
+{
+check(tga_engine_init_offline("out/13_ref.wav"), "NRT init");
+tga_set_listener(0,0,0,0);
+
+check(!tga_capture_running(), "baslamadan once yakalama kapali");
+check(tga_capture_start("out/13_cap.wav", 5.0), "yakalama basladi");
+check(tga_capture_running(), "yakalama acik");
+
+sound@ a=sound();
+check(a.load("audio/tone440_st_48k_10s.wav"), "ton yuklendi");
+a.volume=-14.0;
+a.set_position(20,0,0);
+a.play();
+
+sound@ b=sound();
+b.load("audio/gurultu_st_48k_10s.wav");
+b.volume=-20.0;
+b.set_position(-15,10,0);
+b.play();
+
+/* Both materials at once, and a stop partway through: the stop is the event
+class the whole hunt is about, so the capture is checked on a file that
+contains one rather than on steady tone alone. */
+tga_render(300);
+b.stop();
+tga_render(300);
+
+println("   yakalanan kare "+tga_capture_frames()+"  yazilan "+tga_capture_written());
+println("   DUSEN kare "+tga_capture_dropped()+"  tepe "+tga_capture_peak()
+  +"  kirpilan ornek "+tga_capture_clipped());
+check(tga_capture_frames() > 0, "kare yakalandi");
+check(tga_capture_dropped() == 0, "HIC kare dusmedi");
+check(tga_capture_peak() > 0.001, "yakalanan sinyal sessiz degil");
+
+check(tga_capture_stop(), "yakalama durdu");
+check(!tga_capture_running(), "durduktan sonra kapali");
+
+a.close();
+tga_engine_shutdown();
+println("   karsilastirma yakalama_kontrol.py de");
+ozet();
+}

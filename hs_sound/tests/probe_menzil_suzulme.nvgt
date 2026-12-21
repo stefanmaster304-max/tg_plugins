@@ -1,0 +1,91 @@
+#pragma namespace sound upcoming
+#pragma plugin hs_sound
+#pragma console
+
+/* WHY DOES GOING OUT OF RANGE COST 683 ms OF FULL-RATE CONVOLUTION?
+ *
+ * Beyond max_distance the attenuation is exactly 0, so the output is digital
+ * silence no matter how much work produces it, and the DSP short-circuits past
+ * the downmix, the direct effect and the binaural convolution. But not
+ * immediately: it waits 64 blocks - 683 ms - running the whole chain to
+ * produce zeros.
+ *
+ * The grace period exists for a measured reason. Skipping the moment the gain
+ * reached zero left a step of 0.0653 against a signal maximum of 0.0144 at the
+ * instant the source came back into range, because the effect's own gain had
+ * not converged yet. The glide was put at "about 300 ms" and 64 blocks chosen
+ * to clear it comfortably.
+ *
+ * TWO THINGS TO MEASURE, and neither is an opinion:
+ *   how long the tail REALLY is, from the jump to the last non-zero sample
+ *   when the short circuit actually starts, from tga_skipped()
+ * The gap between them is waste - full binaural convolution, per source, for
+ * output that is already silence.
+ *
+ * AND WHOSE GLIDE IS IT? We compute the attenuation ourselves and hand it to
+ * iplDirectEffect with APPLYDISTANCEATTENUATION and no other flag, so Steam
+ * Audio does one multiply by a number we already have and adds smoothing we
+ * never asked for. If the glide lives there, doing the multiply ourselves
+ * removes it, removes the need for a grace period, and takes an effect out of
+ * the chain in the normal case too.
+ *
+ * NOTE ON UNITS: tga_render takes MILLISECONDS, not blocks. A first version of
+ * this probe read them as blocks, rendered 170 ms instead of 170 blocks, and
+ * made the tail look instantaneous because the file ended before it finished. */
+
+const int ONCE_MS = 200;
+const int SONRA_MS = 2000;   /* ~187 blocks: well past the 64-block grace */
+
+void main()
+{
+string cikti = "out/menzil_suzulme.wav";
+/* The A side runs the shipped path, the B side bypasses iplDirectEffect. The
+only difference between the two renders is which one applies the gain. */
+int mod = 0;
+for (uint i = 0; i < ARGS.length(); i++)
+{
+if (ARGS[i] == "duz") mod = 1;
+else if (ARGS[i] == "rampa") mod = 2;
+}
+if (mod == 1) cikti = "out/menzil_suzulme_duz.wav";
+else if (mod == 2) cikti = "out/menzil_suzulme_rampa.wav";
+if (!tga_engine_init_offline(cikti)) { println("NRT kurulamadi"); return; }
+tga_set_gain_mode(mod);
+println("kazanc modu        " + tga_get_gain_mode() + " (0 EFEKT, 1 DUZ, 2 RAMPA)");
+tga_set_listener(0, 0, 0, 0);
+double blok_ms = 1000.0 * tga_block_size() / 48000.0;
+println("blok " + tga_block_size() + " ornek = " + blok_ms + " ms, max mesafe "
+  + tga_get_max_distance());
+
+sound s;
+s.load("audio/tone440_st_48k_10s.wav");
+s.volume = 0.0;
+/* d = 10 of 125: the legacy law gives 1 - 10/125 = 0.92, about -8 dB, so a
+decaying tail is unmistakable against it. */
+s.set_position(10, 0, 0);
+s.play();
+tga_render(ONCE_MS);
+
+/* The jump sample is DERIVED from what the renderer actually did, not from the
+millisecond request: tga_render rounds the request to whole blocks, so asking
+for 200 ms does not land on 200 ms of audio. */
+double atlama_blok = double(int(double(ONCE_MS) / blok_ms + 0.5));
+println("atlama blok        " + atlama_blok + "  ornek " + (atlama_blok * tga_block_size()));
+
+s.set_position(200, 0, 0);
+double atlandi_once = tga_skipped();
+tga_render(SONRA_MS);
+double atlanan = tga_skipped() - atlandi_once;
+
+println("atlanan blok       " + atlanan + " / " + int(double(SONRA_MS) / blok_ms + 0.5));
+println("lutuf suresi       64 blok = " + (64.0 * blok_ms) + " ms");
+if (atlanan > 0)
+{
+/* The first skipped block is the grace period's end, so this is the measured
+delay before the engine stopped doing the work. */
+double ilk_atlama = double(int(double(SONRA_MS) / blok_ms + 0.5)) - atlanan;
+println("kisa devre basladi " + (ilk_atlama * blok_ms) + " ms sonra (" + ilk_atlama + " blok)");
+}
+tga_engine_shutdown();
+println("render bitti: " + cikti);
+}

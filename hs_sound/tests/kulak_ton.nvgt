@@ -1,0 +1,35 @@
+#pragma namespace sound upcoming
+#pragma plugin hs_sound
+#pragma console
+
+/* KARARLI TON DINLEME -- 10 saniye, 440 Hz, degismeyen genlik.
+Bu avin en iyi dinleme malzemesi. Bir oyun sesinin kendi zarfi ve tayfi var,
+bu yuzden onda bir kesinti, puruz ya da seviye salinimi sesin kendisine
+karisiyor. Kararli bir tonda karisacagi bir sey yok: duyulan her duzensizlik
+motorundur. */
+
+void main()
+{
+if(!tga_engine_init())
+{
+println("motor kurulamadi");
+return;
+}
+println("tg_audio: "+tga_sample_rate()+" Hz, blok "+tga_block_size());
+sound@ s=sound();
+if(!s.load("audio/tone440_st_48k_10s.wav"))
+{
+println("ton yuklenemedi");
+tga_engine_shutdown();
+return;
+}
+/* +4.5 dB: dosya 0.5 genlikte, bu onu ~0.84 tepeye getiriyor. Olculdu,
+kirpmiyor. */
+s.volume=4.5;
+println("10 saniye 440 Hz caliyor -- kesinti, puruz, salinim dinle");
+s.play();
+wait(10200);
+s.close();
+println("bitti");
+tga_engine_shutdown();
+}

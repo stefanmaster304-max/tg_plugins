@@ -1,0 +1,64 @@
+#pragma namespace sound upcoming
+#pragma plugin hs_sound
+#pragma console
+
+/* REGRESSION: a stop or a close must not leave a step in the signal.
+
+The user heard a pop on every stop. Measured: stopping mid-waveform left a
+0.4754 jump to zero at 298.7 / 746.7 / 1194.7 ms - exactly the three stop()
+calls - where the signal's own largest legitimate per-sample change is
+0.0484. Ten times the legitimate maximum. Fixing stop() left one more at
+1642.7 ms, which was close() while playing.
+
+This file renders both paths; kesme_kontrol.py asserts that no jump anywhere
+in the output exceeds the signal's own maximum. It is a separate script from
+the .nvgt because only python can read the rendered wav. */
+
+void main()
+{
+tga_engine_init_offline("out/04b_kesme.wav");
+sound@ s=sound();
+s.load("audio/tone440_st_48k_10s.wav");
+s.volume=4.5;
+for(int i=1;i<=3;i++)
+{
+s.play();
+tga_render(300);
+s.stop();
+tga_render(150);
+}
+/* Ikinci bolum: calarken DOGRUDAN close() -- stop() cagrilmadan. stop()
+duzeltildikten sonra bu yolun ayri olcumu gerekiyor, cunku close() kendi
+FMOD_Channel_Stop'unu cagiriyor. */
+s.play();
+tga_render(300);
+s.close();
+tga_render(150);
+tga_engine_shutdown();
+
+/* UCUNCU BOLUM: DSP ALTINDA ve DUYULUR bir seste stop().
+Yukaridaki iki bolumde set_position cagrilmiyor, yani attach_dsp konum
+kontrolunden donuyor ve hic DSP takilmiyor -- iki tiksizlik regresyonu da
+uzamsallastiricisiz kosuyordu. Bu onemli, cunku DSP zincirin BASINDA,
+fader'dan SONRA duruyor: 10 ms fade HRIR ile konvolve ediliyor ve kesilme
+anindaki sinyal sifir degil, ~1 ms oncesinin fade degeri. Menzil icinde,
+duyulur bir seviyede olmasi da sart -- 300 birimdeki sessiz bir kaynakta
+basamak olculemez. */
+tga_engine_init_offline("out/04b_dsp.wav");
+tga_set_listener(0,0,0,0);
+sound@ p=sound();
+p.load("audio/tone440_st_48k_10s.wav");
+p.volume=4.5;
+p.set_position(5,5,0);
+p.play();
+tga_render(250);
+p.stop();
+tga_render(200);
+p.play();
+tga_render(250);
+p.close();
+tga_render(200);
+tga_engine_shutdown();
+
+println("render edildi");
+}

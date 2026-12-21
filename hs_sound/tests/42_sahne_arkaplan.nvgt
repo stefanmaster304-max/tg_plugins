@@ -1,0 +1,354 @@
+#pragma namespace sound upcoming
+#pragma plugin hs_sound
+#pragma console
+#include "_harness.nvgt"
+
+/* SCENE BUILDS OFF THE GAME THREAD, checked offline with the real-time paths.
+ *
+ * Measured with tg's real maps on a real-time engine (master muted) before
+ * this: every scene edit was committed on the game thread inside tga_update -
+ * the first fill of the main map (2715 boxes) 12 ms in one frame, a door
+ * toggle at 5429 boxes 8-13 ms, a map change (reset of 5429 boxes and the
+ * refill) 171 ms in one frame. The game stuttered and its ping rose.
+ *
+ * Now an edit only queues (tga_scene.h): the worker builds the meshes, commits
+ * a NEW scene generation and publishes it; the game thread adopts it with one
+ * exchange, the direct simulators switch to it at once and the reflection
+ * simulator at its next gated update. This test pins:
+ *   - the geometry becomes effective once the worker has committed it: a wall
+ *     occludes, and its removal clears, within a bounded number of updates,
+ *     and the reflection simulator follows to the same generation;
+ *   - a door toggled every frame while reflection runs go on never crashes,
+ *     the reflection simulator only ever traces a generation the game thread
+ *     adopted, and finished generations are freed (no leak);
+ *   - every edit call returns in well under 0.1 ms, 5000 boxes in all, and no
+ *     game frame spends 1 ms on scene work while the worker builds them, nor
+ *     on a map change (reset and refill);
+ *   - the plain offline engine stays synchronous: an edit is committed by the
+ *     render that follows it, and reloading an identical map builds nothing.
+ * The 5000-box part runs with reflections off: Steam Audio's default scene
+ * traces every mesh for every ray, so a reflection run over 5000 one-box
+ * meshes takes tens of seconds offline, and only the end of a run lets the
+ * reflection simulator switch generations. */
+
+const string TON = "audio/tone440_mono_48k.wav";
+
+void main()
+{
+try
+{
+run();
+}
+catch
+{
+println("ERROR " + get_exception_info());
+}
+ozet();
+}
+
+void oda_kur()
+{
+sound_scene_add_acoustic("brick", 0.03, 0.04, 0.07, 0.05, 0.015, 0.015, 0.015);
+sound_scene_add_box(1, -0.5, 10.5, -0.5, 10.5, -0.5, 0, "brick");
+sound_scene_add_box(2, -0.5, 10.5, -0.5, 10.5, 4, 4.5, "brick");
+sound_scene_add_box(3, -0.5, 0, -0.5, 10.5, 0, 4, "brick");
+sound_scene_add_box(4, 10, 10.5, -0.5, 10.5, 0, 4, "brick");
+sound_scene_add_box(5, 0, 10, -0.5, 0, 0, 4, "brick");
+sound_scene_add_box(6, 0, 10, 10, 10.5, 0, 4, "brick");
+}
+
+/* Game frames until the live simulator exists and nothing is rebuilding. */
+bool sim_bekle(int ms)
+{
+timer t;
+while (t.elapsed < ms)
+{
+tga_update();
+wait(2);
+if (!tga_reflection_rebuilding() && tga_sim_exists()) return true;
+}
+return false;
+}
+
+/* Game frames until no edit waits and, with reflections on, the reflection
+simulator traces the adopted generation. Returns the frames it took, -1 past
+`ms`. */
+int yerles(int ms, bool yansima = true)
+{
+timer t;
+int n = 0;
+while (t.elapsed < ms)
+{
+tga_update();
+n++;
+if (!tga_scene_pending() && (!yansima || tga_scene_reflection_generation() == tga_scene_generation())) return n;
+wait(2);
+}
+return -1;
+}
+
+/* 5000 boxes on a 50 x 100 grid far from the listener, each call timed. */
+int g_yavas = 0;
+uint64 g_en_uzun = 0;
+uint64 g_toplam = 0;
+void kutular_ekle(int ilk)
+{
+g_yavas = 0;
+g_en_uzun = 0;
+g_toplam = 0;
+for (int i = 0; i < 5000; i++)
+{
+float x = 1000 + (i % 50) * 3;
+float y = 1000 + (i / 50) * 3;
+uint64 t0 = microticks();
+sound_scene_add_box(ilk + i, x, x + 1, y, y + 1, 0, 3, "brick");
+uint64 d = microticks() - t0;
+g_toplam += d;
+if (d > g_en_uzun) g_en_uzun = d;
+if (d >= 100) g_yavas++;
+}
+}
+
+/* 5000 calls of a trivial engine function, timed the same way: the outliers
+the machine itself produces right now (MEASURED: up to 0.15 ms for a call that
+takes 0.3 us on average). */
+int g_taban_yavas = 0;
+uint64 g_taban_en = 0;
+void taban_olc()
+{
+g_taban_yavas = 0;
+g_taban_en = 0;
+for (int i = 0; i < 5000; i++)
+{
+uint64 t0 = microticks();
+sound_scene_box_count();
+uint64 d = microticks() - t0;
+if (d > g_taban_en) g_taban_en = d;
+if (d >= 100) g_taban_yavas++;
+}
+}
+
+/* The bound is on the mean (well under 0.1 ms) and on how often a call reaches
+0.1 ms: at most 1 in 100. A rare outlier is the operating system - the first
+fill grows the heap (MEASURED on an idle engine: 4 of 5000 adds over 0.1 ms on
+a fresh heap, none once a reset reuses it) and the scheduler preempts - and the
+trivial call next to it shows the same; none may reach 2 ms. */
+void kutular_kontrol(string ad)
+{
+taban_olc();
+double ort = double(g_toplam) / 5000.0;
+string taban = "; a trivial call: " + g_taban_yavas + " of 0.1 ms or more, longest " + g_taban_en + " us";
+check(ort < 20.0, ad + ": " + ort + " us a call on average");
+check(g_yavas <= 50 && g_en_uzun < 2000, ad + ": " + g_yavas + " calls of 0.1 ms or more, the longest " + g_en_uzun + " us" + taban);
+}
+
+/* Game frames until the scene settles, the longest scene work in one of them
+against 1 ms. */
+void kareler_kontrol(string ad, int ms)
+{
+tga_scene_step_us_reset();
+uint64 en = 0;
+int kare = 0;
+bool oldu = false;
+timer tb;
+while (tb.elapsed < ms)
+{
+uint64 t0 = microticks();
+tga_update();
+uint64 d = microticks() - t0;
+if (d > en) en = d;
+kare++;
+if (!tga_scene_pending()) { oldu = true; break; }
+wait(2);
+}
+double sahne_us = tga_scene_step_us_max();
+check(oldu, ad + ": adopted after " + kare + " frames (worker build " + tga_scene_build_us() + " us)");
+check(sahne_us < 1000, ad + ": no frame spent 1 ms on scene work (" + sahne_us + " us; whole tga_update at most " + en + " us)");
+}
+
+void run()
+{
+check(tga_engine_init_offline("out/42_sahne_arkaplan.wav"), "NRT init");
+tga_reflection_realtime_paths(true);
+tga_set_listener(5, 5, 1.5, 0);
+sound_scene_reset();
+oda_kur();
+king_phonon_propagation = true;
+sound_reflections = true;
+check(sim_bekle(10000), "the reflection simulator is built");
+sound@ s = sound();
+s.load(TON);
+s.volume = -40.0;
+s.set_position(5, 8, 1.5);
+s.play_looped();
+int y0 = yerles(10000);
+check(y0 > 0, "the room is adopted by every simulator (" + y0 + " frames)");
+
+section("a wall occludes once the worker has committed it");
+/* The sound at (5, 8) and the listener at (5, 5): a wall across y 6.5. */
+int k0 = 0;
+while (k0 < 200 && !(s.direct_occlusion > 0.9)) { tga_update(); wait(2); k0++; }
+check(s.direct_occlusion > 0.9, "open line of sight first (" + s.direct_occlusion + ")");
+uint64 g0 = tga_scene_generation();
+uint64 t1 = microticks();
+sound_scene_add_box(9001, 0.5, 9.5, 6.25, 6.75, 0, 4, "brick");
+uint64 d1 = microticks() - t1;
+check(d1 < 1000, "the wall's add returned in " + d1 + " us");
+check(tga_scene_generation() == g0, "an add alone publishes nothing");
+int k1 = 0;
+while (k1 < 500 && !(s.direct_occlusion >= 0 && s.direct_occlusion < 0.5)) { tga_update(); wait(2); k1++; }
+check(s.direct_occlusion >= 0 && s.direct_occlusion < 0.5, "occluded after " + k1 + " updates (" + s.direct_occlusion + ")");
+int y1 = yerles(10000);
+check(y1 > 0, "the reflection simulator follows to the wall's generation (" + y1 + " more frames)");
+t1 = microticks();
+check(sound_scene_remove_box(9001), "the wall removed");
+d1 = microticks() - t1;
+check(d1 < 1000, "the wall's removal returned in " + d1 + " us");
+int k2 = 0;
+while (k2 < 500 && !(s.direct_occlusion > 0.9)) { tga_update(); wait(2); k2++; }
+check(s.direct_occlusion > 0.9, "clear again after " + k2 + " updates (" + s.direct_occlusion + ")");
+int y2 = yerles(10000);
+check(y2 > 0, "and the reflection simulator follows (" + y2 + " more frames)");
+
+section("a door toggled every frame during reflection runs");
+sound@[] d;
+for (int i = 0; i < 8; i++)
+{
+sound@ e = sound();
+e.load(TON);
+e.volume = -40.0;
+e.set_position(2 + i, 3 + (i % 3), 1.5);
+e.play_looped();
+d.insert_last(e);
+}
+yerles(10000);
+uint64 r0 = tga_sim_reflection_runs();
+dictionary gorulen;
+gorulen.set("" + tga_scene_generation(), true);
+bool yabanci = false, geri = false;
+uint64 son_r = tga_scene_reflection_generation();
+uint64 ilk_g = tga_scene_generation();
+int en_cok = 0;
+uint64 kapi_en = 0;
+uint64 kapi_top = 0;
+int kapi_yavas = 0;
+tga_scene_step_us_reset();
+timer tk;
+int adim = 0;
+while (tk.elapsed < 3000)
+{
+uint64 t0 = microticks();
+if (adim % 2 == 0) sound_scene_add_box(7000, 4.5, 5.5, 6.25, 6.75, 0, 4, "brick");
+else sound_scene_remove_box(7000);
+uint64 dk = microticks() - t0;
+if (dk > kapi_en) kapi_en = dk;
+kapi_top += dk;
+if (dk >= 100) kapi_yavas++;
+tga_update();
+gorulen.set("" + tga_scene_generation(), true);
+uint64 r = tga_scene_reflection_generation();
+if (r != 0 && !gorulen.exists("" + r)) yabanci = true;
+if (r < son_r) geri = true;
+son_r = r;
+int c = tga_scene_generations_alive();
+if (c > en_cok) en_cok = c;
+adim++;
+wait(1);
+}
+double kapi_sahne = tga_scene_step_us_max();
+check(tga_sim_reflection_runs() > r0 + 5, "reflection runs went on (" + (tga_sim_reflection_runs() - r0) + " during " + adim + " toggles)");
+check(tga_scene_generation() > ilk_g + 5, "the toggles were adopted as they came (" + (tga_scene_generation() - ilk_g) + " generations)");
+check(son_r > ilk_g, "the reflection simulator moved with them (to generation " + son_r + " of " + tga_scene_generation() + ")");
+check(double(kapi_top) / adim < 20.0 && kapi_yavas * 100 <= adim && kapi_en < 2000, "toggle calls: " + (double(kapi_top) / adim) + " us on average, " + kapi_yavas + " of " + adim + " reached 0.1 ms, longest " + kapi_en + " us");
+check(kapi_sahne < 1000, "no frame spent 1 ms on scene work (" + kapi_sahne + " us)");
+check(!yabanci, "the reflection simulator only ever traced a generation the game thread had adopted");
+check(!geri, "the reflection simulator never went back to an older generation");
+check(en_cok <= 4, "at most " + en_cok + " generations alive at once");
+sound_scene_remove_box(7000);
+int ys = yerles(10000);
+check(ys > 0, "settles after the toggling (" + ys + " frames)");
+for (int i = 0; i < 20; i++) { tga_update(); wait(5); }
+int canli = tga_scene_generations_alive();
+check(canli == 1, "finished generations are freed: " + canli + " alive");
+for (uint i = 0; i < d.length(); i++) d[i].close();
+
+section("edits only queue: 5000 boxes, every call fast, no frame stalls");
+sound_reflections = false;
+int kk = 0;
+while (kk < 2000 && tga_sim_exists()) { tga_update(); wait(2); kk++; }
+check(!tga_sim_exists(), "reflections off for the 5000-box part");
+/* The 5000 boxes lie 1000 units away: with the radius culling on they would
+never reach a generation (43_sahne_yaricap pins that). Off here, so this part
+still builds and publishes a 5006-box scene. */
+sound_scene_radius = 0;
+g0 = tga_scene_generation();
+kutular_ekle(100000);
+kutular_kontrol("5000 adds");
+check(tga_scene_generation() == g0, "the adds alone publish nothing");
+kareler_kontrol("5006-box generation", 15000);
+check(tga_scene_generation() > g0, "a new generation is adopted");
+check(sound_scene_box_count() == 5006, "5006 boxes stored");
+/* The direct path traces the new geometry: the sound is still in the open. */
+int k3 = 0;
+while (k3 < 200 && !(s.direct_occlusion > 0.9)) { tga_update(); wait(2); k3++; }
+check(s.direct_occlusion > 0.9, "the direct path runs on the 5006-box scene (" + s.direct_occlusion + ")");
+uint64 t3 = microticks();
+sound_scene_add_box(9002, 0.5, 9.5, 6.25, 6.75, 0, 4, "brick");
+d1 = microticks() - t3;
+check(d1 < 1000, "a door at 5006 boxes returned in " + d1 + " us");
+kareler_kontrol("the door at 5006 boxes", 10000);
+int k4 = 0;
+while (k4 < 500 && !(s.direct_occlusion >= 0 && s.direct_occlusion < 0.5)) { tga_update(); wait(2); k4++; }
+check(s.direct_occlusion >= 0 && s.direct_occlusion < 0.5, "and it occludes after " + k4 + " more updates (" + s.direct_occlusion + ")");
+sound_scene_remove_box(9002);
+
+section("a map change: reset and refill of 5006 boxes");
+uint64 t2 = microticks();
+sound_scene_reset();
+uint64 dr = microticks() - t2;
+check(dr < 1000, "reset of 5006 boxes returned in " + dr + " us");
+oda_kur();
+kutular_ekle(200000);
+kutular_kontrol("refill");
+check(sound_scene_box_count() == 5006, "5006 boxes after the refill");
+kareler_kontrol("the new map", 15000);
+uint64 g3 = tga_scene_generation();
+t2 = microticks();
+sound_scene_reset();
+dr = microticks() - t2;
+check(dr < 1000, "reset to empty returned in " + dr + " us");
+kareler_kontrol("the empty scene", 15000);
+check(tga_scene_generation() > g3, "the empty scene is a new generation");
+for (int i = 0; i < 20; i++) { tga_update(); wait(5); }
+check(tga_scene_generations_alive() == 1, "only the adopted generation is alive (" + tga_scene_generations_alive() + ")");
+s.close();
+king_phonon_propagation = false;
+sound_scene_radius = 60;
+tga_engine_shutdown();
+check(tga_scene_generations_alive() == 0, "the engine shutdown freed every generation (" + tga_scene_generations_alive() + ")");
+
+section("the plain offline engine stays synchronous");
+check(tga_engine_init_offline("out/42_esz.wav"), "NRT init");
+tga_set_listener(5, 5, 1.5, 0);
+oda_kur();
+sound@ p = sound();
+p.load(TON);
+p.set_position(5, 8, 1.5);
+p.play_looped();
+uint64 g4 = tga_scene_generation();
+tga_render(20);
+check(tga_scene_generation() > g4 && !tga_scene_pending(), "the render after the edits committed them");
+uint64 g5 = tga_scene_generation();
+sound_scene_reset();
+oda_kur();
+tga_render(20);
+check(tga_scene_generation() == g5, "reloading the identical map built and published nothing");
+sound_scene_add_box(6, 0, 10, 10, 10.6, 0, 4, "brick");
+tga_render(20);
+check(tga_scene_generation() == g5 + 1, "one changed box is one new generation");
+p.close();
+sound_scene_reset();
+tga_render(20);
+tga_engine_shutdown();
+check(tga_scene_generations_alive() == 0, "nothing left after the second shutdown");
+}

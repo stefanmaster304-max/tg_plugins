@@ -1,0 +1,149 @@
+#pragma namespace sound upcoming
+#pragma plugin hs_sound
+#pragma console
+#include "_harness.nvgt"
+
+/* THE GAIN MODE AND THE GRACE PERIOD IT IMPLIES.
+ *
+ * The distance gain can be applied three ways and they differ by a factor of
+ * twenty in what they cost when a source leaves the range:
+ *
+ *   mode    tail to true zero      step ratio    grace needed
+ *   EFEKT     363.2 ms / 34.1 bl      1.02         64 blocks
+ *   DUZ         8.0 ms /  0.7 bl      5.06          3 blocks
+ *   RAMPA      18.2 ms /  1.7 bl      1.02          4 blocks
+ *
+ * EFEKT hands the gain to iplDirectEffect, whose interpolation is a 355 ms
+ * glide - 355 of that 363 ms tail. The chain cannot short-circuit until the
+ * tail finishes, so every source leaving the range ran 683 ms of full downmix,
+ * direct effect and binaural convolution to produce digital silence: measured
+ * at 300 sources, 6.55 ms per block against 6.52 ms for the same sources IN
+ * RANGE, where the mixer's whole budget is 10.67 ms.
+ *
+ * RAMPA applies legacy's gain itself with a per-sample ramp across one block.
+ * Same smoothness on the step detector, a twentieth of the tail, and the
+ * measured transition cost falls to 1.23 ms per block.
+ *
+ * DUZ is legacy's exact method (sound.cpp:219, the !s.env branch) and it is
+ * here because it is the one that is NOT safe: with a floored distance the
+ * gain jumps 0.8 dB at every integer crossing and a flat multiply puts that
+ * jump in one sample. Measured in legacy ITSELF at 4.87, against 1.01 for a
+ * stationary control, and on the envelope at 0.82 dB steps 533 ms apart - so
+ * the discontinuity is legacy's, not something this engine introduced.
+ *
+ * WHY DUZ IS IN THIS TEST AT ALL: it is a positive control. A test that only
+ * asserted "RAMPA is smooth" would pass just as well if the detector could not
+ * see a step in the first place, which is exactly the trap this project has
+ * fallen into before. DUZ must come out dirty for the clean verdicts to mean
+ * anything. */
+
+const string SES = "audio/tone110_st_48k_10s.wav";
+const double HIZ_BIRIM_SN = 2.0;
+const int SURE_MS = 4000;
+const int ADIM_MS = 10;
+
+/* Renders a moving source in the given mode and returns the block at which the
+short circuit engaged, which is the grace period the engine actually used. */
+int lutuf_olc(int mod)
+{
+check(tga_engine_init_offline("out/22_lutuf_" + mod + ".wav"), "NRT init mod " + mod);
+tga_set_gain_mode(mod);
+tga_set_listener(0,0,0,0);
+sound s;
+s.load(SES);
+s.volume = 0.0;
+s.set_position(10, 0, 0);
+s.play();
+tga_render(200);
+/* Straight out of range in one step, so nothing but the engine can stretch
+the transition. */
+s.set_position(400, 0, 0);
+double once = tga_skipped();
+double blok_ms = 1000.0 * tga_block_size() / 48000.0;
+int toplam = 100;   /* ~9.4 blocks: enough for RAMPA, not for EFEKT */
+for (int i = 0; i < toplam; i++) tga_render(1);
+double atlanan = tga_skipped() - once;
+tga_engine_shutdown();
+/* Blocks rendered minus blocks skipped IS the grace period. */
+return toplam - int(atlanan);
+}
+
+/* Renders the step-measurement scene so python can read the discontinuity. */
+void basamak_uret(int mod, string ad)
+{
+check(tga_engine_init_offline("out/22_basamak_" + ad + ".wav"), "NRT init " + ad);
+tga_set_gain_mode(mod);
+king_distance_quantize = true;   /* legacy's floored law: where steps live */
+tga_set_listener(0,0,0,0);
+sound s;
+s.load(SES);
+s.volume = 0.0;
+s.set_position(2, 0, 0);
+s.play();
+int adim = SURE_MS / ADIM_MS;
+for (int i = 0; i < adim; i++)
+{
+double t = double(i) * ADIM_MS / 1000.0;
+s.set_position(2.0 + HIZ_BIRIM_SN * t, 0, 0);
+tga_render(ADIM_MS);
+}
+tga_engine_shutdown();
+/* Put back, because this is a global and the next scene should not inherit it.
+Nothing follows these renders today, which is exactly when a leaked setting is
+hardest to notice. */
+king_distance_quantize = false;
+}
+
+void main()
+{
+section("varsayilan mod RAMPA");
+/* Not a style preference: EFEKT's grace period costs a block as much as an
+audible source, and the default is what the game gets. */
+check(tga_get_gain_mode() == 2, "varsayilan kazanc modu RAMPA (2)");
+
+section("mesafe yuvarlamasi KAPALI kaliyor");
+/* RAMPA removed the step that made flooring unsafe (5.06 -> 1.02), so turning
+flooring on looks like the obvious next move. It is not, and the numbers are
+why.
+
+MEASURED, a source oscillating +-0.02 units at 4 Hz, envelope modulation depth:
+      on an integer boundary, floored     0.801 dB
+      on an integer boundary, continuous  0.032 dB
+      half a unit away,       floored     0.000 dB
+      half a unit away,       continuous  0.031 dB
+0.04 units of 125 is worth 0.032 dB and the continuous law gives exactly that
+everywhere. Flooring gives nothing almost everywhere and then a whole step -
+25 times the warranted response - to whatever sits on a boundary, at the
+modulation rate human hearing is most sensitive to. floor() also maps every
+d < 1 to volume 1.0, so the first unit carries no distance cue at all, and the
+game reaches that state when the src box clips a source onto the listener.
+
+And flooring is not part of the feel being matched: the continuous law passes
+through legacy's values AT the integer distances, which 18_legacy_mesafe
+asserts, so the slope and the silence at 125 are identical either way. */
+check(king_distance_quantize == false, "mesafe yuvarlamasi varsayilan olarak kapali");
+
+section("lutuf suresi moda gore boyutlanıyor");
+int l_rampa = lutuf_olc(2);
+println("   RAMPA lutufu " + l_rampa + " blok (olculen kuyruk 1.7 blok)");
+/* 4 blocks by design, covering the measured 1.7 with room. A test on the
+exact value would break on a deliberate retune, so the assertion is that it
+covers the tail and stays far below EFEKT's. */
+check(l_rampa >= 2 && l_rampa <= 8,
+  "RAMPA lutufu kuyrugu kapsiyor ve kisa (" + l_rampa + " blok)");
+
+int l_efekt = lutuf_olc(0);
+println("   EFEKT lutufu " + l_efekt + " blok (olculen kuyruk 34.1 blok)");
+/* 100 blocks were rendered and EFEKT needs 64, so it must not have engaged
+inside the shorter window a smaller grace would have allowed. */
+check(l_efekt > 32, "EFEKT lutufu uzun kaliyor (" + l_efekt + " blok)");
+check(l_efekt > l_rampa * 4,
+  "EFEKT lutufu RAMPA'nin en az 4 kati (" + l_efekt + " vs " + l_rampa + ")");
+
+section("basamak olcumu icin render");
+basamak_uret(2, "rampa");
+basamak_uret(1, "duz");
+println("   out/22_basamak_rampa.wav ve _duz.wav uretildi (python okuyor)");
+
+ozet();
+}

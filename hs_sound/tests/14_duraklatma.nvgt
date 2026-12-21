@@ -1,0 +1,103 @@
+#pragma namespace sound upcoming
+#pragma plugin hs_sound
+#pragma console
+#include "_harness.nvgt"
+
+/* PAUSE IS THE GAME'S REAL OPERATION, so it gets the same scrutiny as stop.
+
+The client's msound class does not stop a moving source for an ordinary
+transition: it calls pause_sound when msound_audible turns false and
+resume_sound when the source becomes audible again. destroy_sound is only for
+real removal. So pause runs on every audibility boundary crossing - constantly
+- while stop runs rarely, which means a defect in pause would be heard far more
+often than the one just fixed in stop.
+
+And stop is exactly why this is measured rather than assumed.
+FMOD_Channel_SetDelay read as harmlessly as SetPaused does, and it shifted
+every other channel's output by 32 samples. Writing pause the obvious way and
+then measuring it is the only honest order.
+
+TWO QUESTIONS, and they are independent:
+
+  A  Does pausing one source disturb a DIFFERENT, surviving source?
+     Asserted as an integer identity against a render where nothing pauses.
+     A tolerance would pass a sample shift, because a shifted sine is still a
+     sine - the mistake that would have hidden the SetDelay defect.
+
+  B  Does pausing an AUDIBLE source step its own output?
+     A pause freezes the waveform wherever it happens to be. That is the same
+     shape of defect as the original abrupt stop, which measured a step of
+     0.4754 where the signal's own largest legitimate change was 0.0484 and
+     which the user heard as a pop on every stop.
+     In the game a source is usually silent when paused - out of range means
+     zero attenuation - so this may never be reached in practice. It is
+     measured anyway, because "usually" is not a guarantee and a mid-range
+     source that gets paused would click. */
+
+const double MENZIL_DISI=300.0;
+
+void a_sahne(string dosya, int adet)
+{
+tga_set_software_channels(512);
+check(tga_engine_init_offline(dosya), "NRT init: "+dosya);
+tga_set_listener(0,0,0,0);
+
+sound@ isaret=sound();
+isaret.load("audio/tone440_st_48k_10s.wav");
+isaret.volume=-20.0;
+isaret.set_position(20,0,0);
+isaret.play();
+
+sound@[] s(adet);
+for(int i=0;i<adet;i++)
+{
+@s[i]=sound();
+s[i].load("audio/tone440_st_48k_10s.wav");
+s[i].volume=-46.0;
+s[i].set_position(MENZIL_DISI,0,0);
+s[i].play();
+}
+
+tga_render(900);
+for(int i=0;i<adet;i++) s[i].pause();
+tga_render(300);
+
+isaret.close();
+tga_engine_shutdown();
+}
+
+void main()
+{
+section("A) duraklatma baska kaynagi bozuyor mu");
+a_sahne("out/14_ref.wav", 0);
+a_sahne("out/14_bir.wav", 1);
+a_sahne("out/14_cok.wav", 400);
+println("   uc render bitti, karsilastirma duraklatma_kontrol.py de");
+
+section("B) duyulur bir kaynagi duraklatmak basamak uretiyor mu");
+tga_set_software_channels(512);
+check(tga_engine_init_offline("out/14_duyulur.wav"), "NRT init: duyulur");
+tga_set_listener(0,0,0,0);
+sound@ y=sound();
+check(y.load("audio/tone440_st_48k_10s.wav"), "ton yuklendi");
+y.volume=-10.0;
+y.set_position(10,0,0);
+check(y.play(), "caliyor");
+tga_render(300);
+check(y.playing, "duraklatmadan once playing true");
+check(y.pause(), "duraklatildi");
+check(y.paused, "paused true");
+/* playing must report false while paused: msound opens its resume gate on
+exactly this, so a sound that reported itself playing while paused would never
+be resumed and would stay silent for the rest of the session. */
+check(!y.playing, "duraklatilmisken playing FALSE");
+tga_render(300);
+check(y.resume(), "devam ettirildi");
+check(!y.paused, "paused false");
+check(y.playing, "devam sonrasi playing true");
+tga_render(300);
+y.close();
+tga_engine_shutdown();
+
+ozet();
+}

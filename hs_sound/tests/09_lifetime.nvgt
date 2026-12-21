@@ -1,0 +1,129 @@
+#pragma namespace sound upcoming
+#pragma plugin hs_sound
+#pragma console
+#include "_harness.nvgt"
+
+/* REGRESSION: the spatialiser must survive every way a channel can be
+replaced or end.
+
+Three routes reach a new channel, and only one of them was covered:
+  A  stop() then play()        -- covered, and it worked
+  B  the file ENDS naturally, then play()
+  C  play() while already playing
+
+B and C both left the old DSP bound to a dead or replaced channel while
+attach_dsp returned early on the non-null dsp, so the new voice ran with NO
+spatialiser: measured at full scale with identical left and right from a
+source whose own attenuation is exactly 0.
+
+In the game these are every repeated sound - footsteps, shots, animal voices.
+The load test's own idiom is route B (kulak_04_yuk.nvgt restarts finished
+sounds), which is also why "the bears never seem to move" needs re-testing
+after this: a voice with no spatialiser plays dead centre with no distance,
+which is indistinguishable from not moving.
+
+tga_passthrough_count cannot see this class at all - no DSP means no callback
+means no count - so the assertion has to be on the rendered audio.
+
+D  the last handle is dropped while the sound is still playing. The DSP holds
+   a pointer to the position snapshot, and the snapshot used to be a member
+   of the sound object, so the audio thread kept reading freed heap for the
+   length of the stop fade. This is the hottest idiom in the game:
+       sound@ s=sound(); s.load(...); s.set_position(...); s.play();
+   with the handle dropping at the end of the function.
+
+Every source sits at 300 units with the maximum distance at 220, so the
+attenuation is exactly 0 and ANY output at all is the defect. */
+
+void main()
+{
+check(tga_engine_init_offline("out/09_A.wav"), "NRT init");
+check(tga_distance_attenuation(0,300,0)==0.0, "300 birimde zayiflatma tam sifir (onkosul)");
+tga_engine_shutdown();
+
+section("A) stop() sonrasi yeniden calma -- zaten calisiyordu");
+tga_engine_init_offline("out/09_A.wav");
+tga_set_listener(0,0,0,0);
+sound@ a=sound();
+a.load("audio/tone440_st_48k.wav");
+a.volume=-6.0;
+a.set_position(0,300,0);
+a.play();
+tga_render(300);
+a.stop();
+a.play();
+tga_render(500);
+a.close();
+tga_engine_shutdown();
+check(true, "A render tamamlandi");
+
+section("B) DOGAL bitis sonrasi yeniden calma");
+tga_engine_init_offline("out/09_B.wav");
+tga_set_listener(0,0,0,0);
+sound@ b=sound();
+b.load("audio/tone440_st_48k.wav");
+b.volume=-6.0;
+b.set_position(0,300,0);
+b.play();
+/* Dosya 1 saniye; 1200 ms render dogal bitisi gecer. */
+tga_render(1200);
+check(!b.playing, "dosya dogal olarak bitti (onkosul)");
+b.play();
+tga_render(700);
+b.close();
+tga_engine_shutdown();
+
+section("C) calarken tekrar play()");
+tga_engine_init_offline("out/09_C.wav");
+tga_set_listener(0,0,0,0);
+sound@ c=sound();
+c.load("audio/tone440_st_48k_10s.wav");
+c.volume=-6.0;
+c.set_position(0,300,0);
+c.play();
+tga_render(290);
+c.play();
+tga_render(450);
+c.close();
+tga_engine_shutdown();
+
+section("D) calarken son tanitici dusuyor -- oyunun en sik kullandigi kalip");
+tga_engine_init_offline("out/09_D.wav");
+tga_set_listener(0,0,0,0);
+{
+sound@ d=sound();
+d.load("audio/tone440_st_48k_10s.wav");
+d.volume=-6.0;
+d.set_position(0,300,0);
+d.play();
+tga_render(100);
+}
+/* Tanitici burada dustu: refcount 0 -> close() -> delete. DSP hala fade
+eden kanalda ve anlik goruntuyu okuyor. */
+tga_render(600);
+tga_engine_shutdown();
+check(true, "D cokmeden tamamlandi");
+
+section("E) cok buyuk koordinat -- yon normalizasyonu tasmasi");
+/* 2e19 karesi float32'de sonsuza tasiyor, uzunluk sonsuz oluyor ve bolme
+sifir veriyor: yon (0,0,0). Koruma !(len > 1e-6) oldugu icin sonsuz uzunluk
+GECIYOR ve sifir uzunluklu yon binaural efekte giriyor. */
+tga_engine_init_offline("out/09_E.wav");
+tga_set_listener(0,0,0,0);
+double ux=tga_dir_x(2e19,0,0);
+double uy=tga_dir_y(2e19,0,0);
+double uz=tga_dir_z(2e19,0,0);
+double uzunluk=sqrt(ux*ux+uy*uy+uz*uz);
+check_near(uzunluk, 1.0, 0.001, "2e19 koordinatta yon hala BIRIM uzunlukta");
+check(tga_distance_attenuation(2e19,0,0)==0.0, "2e19 koordinatta zayiflatma sifir (onkosul)");
+sound@ e=sound();
+e.load("audio/tone440_st_48k_10s.wav");
+e.volume=-6.0;
+e.set_position(2e19,0,0);
+e.play();
+tga_render(400);
+e.close();
+tga_engine_shutdown();
+
+ozet();
+}

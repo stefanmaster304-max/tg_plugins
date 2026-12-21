@@ -1,0 +1,110 @@
+#pragma namespace sound upcoming
+#pragma plugin hs_sound
+#pragma console
+#include "_harness.nvgt"
+
+/* A CHANNEL MUST NOT HAND ITS PAN BALANCE TO THE NEXT SOUND.
+ *
+ * FMOD hands out channels from a pool. A sound that pans through a mix matrix
+ * (pan_uygula: unpositioned and pan != 0, legacy's law) ends, its channel goes
+ * back to the pool, and without an explicit reset the matrix goes back with
+ * it: the next sound to be given that channel plays through the previous
+ * sound's imbalance, forever, because the flag that says "this matrix is mine"
+ * lives on the sound object and a new one is born false.
+ *
+ * This was a real defect, found from a player report and measured at exactly
+ * 20.00 dB of inherited imbalance on an UNPOSITIONED sound. That is the
+ * game's own case twice over: its buffer beep is unpositioned with pan -20,
+ * and so are its footstep sounds, so one press of the buffer-navigation key
+ * left every later step leaning left until the process was restarted.
+ *
+ * The positioned path keeps its BALANCE but loses GAIN, which is why this
+ * test pins both. Measured by splitting the moment the spatialiser is
+ * attached: with no DSP the inherited matrix is audible at +20.00 dB of
+ * imbalance, and the instant the DSP goes on that becomes the HRTF's own
+ * -0.17 dB. The matrix lands on the DSP's INPUT and the binaural convolution
+ * combines both input channels, so the imbalance never reaches the output -
+ * but the gain does: gl=1.0 and gr=0.1 average to 0.55, which is -5.19 dB,
+ * and 5.19 dB is what the positioned arm measures on a broken build. So
+ * phonon's HRTF is what protects the positioned path, and the unprotected
+ * path is exactly the one where pan is applied WITHOUT it.
+ *
+ * A balance-only check therefore PASSES a positioned sound that is 5 dB down.
+ * The first version of this test did exactly that.
+ *
+ * THE RULE THIS PINS, and it is the rule rather than the implementation: a
+ * sound's output balance must not depend on what played before it. The test
+ * never looks at pan_matris, at SetMixMatrix, or at where the reset is
+ * written - only at the rendered output, which is what a player hears. A
+ * future refactor is free to move the reset anywhere as long as this holds.
+ *
+ * The polluter's own balance IS checked too, in the other direction: a reset
+ * that also killed the intended pan would otherwise pass silently.
+ *
+ * Four arms, each a separate render on a timeline the python checker knows:
+ *   sol       polluter pan -20 (the game's own value), measured sound unpositioned
+ *   sag       polluter pan +20, so the sign has to follow
+ *   konumlu   polluter pan -20, measured sound POSITIONED (the worst path)
+ *   kontrol   polluter pan 0, no matrix ever installed
+ */
+
+const string OLCULEN = "audio/tone440_st_48k_10s.wav";
+const string KIRLETICI = "audio/tone2000_st_48k_10s.wav";
+
+/* Window 1 is the measured sound untouched, window 3 is the same sound after
+the polluter has come and gone. The polluter is closed and then 350 ms pass
+before window 3 opens: its fade can run 240 ms and a tail leaking into the
+measurement window has produced two false findings in this engine already. */
+void kosum(string hedef, double kirletici_pan, bool konumlu)
+{
+tga_engine_shutdown();
+tga_engine_init_offline(hedef);
+tga_set_listener(0,0,0,0);
+
+sound@ a = sound();
+a.load(OLCULEN);
+a.volume = -12.0;
+a.pan = 0.0;
+a.play_looped();
+/* Straight ahead: the HRIR pair is then as near symmetric as this HRTF gets,
+and window 3 is compared against window 1 rather than against zero anyway, so
+whatever asymmetry it has cancels. */
+if (konumlu) a.set_position(0,30,0);
+tga_render(400);
+/* Closed so the channel returns to the pool for the polluter to take. */
+a.close();
+tga_render(50);
+
+/* The buffer beep itself: unpositioned, pan non-zero, short. */
+sound@ b = sound();
+b.load(KIRLETICI);
+b.volume = -12.0;
+b.pan = kirletici_pan;
+b.play();
+tga_render(200);
+b.close();
+tga_render(350);
+
+/* A FRESH sound object, pan 0 - the game's reserve_slot also builds a new one
+every time, which is exactly why the per-object flag could not save it. */
+sound@ c = sound();
+c.load(OLCULEN);
+c.volume = -12.0;
+c.pan = 0.0;
+c.play_looped();
+if (konumlu) c.set_position(0,30,0);
+tga_render(400);
+c.close();
+tga_engine_shutdown();
+}
+
+void main()
+{
+section("miras alinan pan matrisi");
+kosum("out/35_sol.wav", -20.0, false);
+kosum("out/35_sag.wav", 20.0, false);
+kosum("out/35_konumlu.wav", -20.0, true);
+kosum("out/35_kontrol.wav", 0.0, false);
+check(true, "dort kol render edildi, olcum matris_kontrol.py de");
+ozet();
+}

@@ -1,4 +1,4 @@
-# tg_audio ve map_system -- Android (arm64-v8a)
+# HS Sound (hs_sound) ve map_system -- Android (arm64-v8a)
 #
 # macOS isinin kardesi; farklari:
 #   1. ANDROID_NDK_HOME SART. build/android_sconscript.py onu bulamazsa
@@ -74,7 +74,7 @@ jobs:
       - name: eklentileri NVGT agacina koy
         run: |
           cp -r tg_plugins/map_system nvgt/plugin/map_system
-          cp -r tg_plugins/tg_audio nvgt/plugin/tg_audio
+          cp -r tg_plugins/hs_sound nvgt/plugin/hs_sound
           ls -la nvgt/plugin/
 
       # map_system ONCE: hicbir kutuphaneye baglanmadigi icin zincirin
@@ -88,16 +88,16 @@ jobs:
           scons -Q target=android release/lib_android/libmap_system.so || scons -Q target=android release/lib_android/map_system.so
           ls -la release/lib_android/
 
-      - name: tg_audio derle
+      - name: hs_sound derle
         run: |
           cd nvgt
-          scons -Q target=android release/lib_android/libtg_audio.so || scons -Q target=android release/lib_android/tg_audio.so
+          scons -Q target=android release/lib_android/libhs_sound.so || scons -Q target=android release/lib_android/hs_sound.so
           ls -la release/lib_android/
 
       - name: adlandirma ve bagimliliklar
         run: |
           cd nvgt/release/lib_android
-          for ad in map_system tg_audio; do
+          for ad in map_system hs_sound; do
             if [ -f "lib$ad.so" ] && [ ! -f "$ad.so" ]; then cp "lib$ad.so" "$ad.so"; fi
             test -f "$ad.so" || { echo "$ad.so uretilmedi"; exit 1; }
             echo "--- $ad.so ---"
@@ -115,6 +115,6 @@ jobs:
           path: |
             nvgt/release/lib_android/map_system.so
             nvgt/release/lib_android/libmap_system.so
-            nvgt/release/lib_android/tg_audio.so
-            nvgt/release/lib_android/libtg_audio.so
+            nvgt/release/lib_android/hs_sound.so
+            nvgt/release/lib_android/libhs_sound.so
           if-no-files-found: error

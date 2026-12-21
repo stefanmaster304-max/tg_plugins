@@ -1,0 +1,100 @@
+#pragma namespace sound upcoming
+#pragma plugin hs_sound
+#pragma console
+
+/* IS "THE SetPitch CALL ITSELF" REALLY WHAT BREAKS THE WAVEFORM?
+ *
+ * THE CLAIM, from the game's own comment (sound_pool.nvgt:337, measured
+ * 2026-08-24 against the OLD engine):
+ *
+ *     behind_pitch_decrease makes the pitch jump from 100% to 95% at the
+ *     front/back boundary and that leaves a measurable discontinuity -- on a
+ *     pure 480 Hz tone through a 360 degree turn, value 5 gave a jump 75 times
+ *     the median and value 0 gave NONE. Gradual pitch changes were tried and
+ *     DID NOT HELP: "the problem is not the pitch jumping, it is the SetPitch
+ *     call itself; gradual only calls it more often."
+ *
+ * The last sentence is the part to doubt. A 5% rate change does not displace a
+ * waveform if the resampler carries its phase across the change: the read
+ * position stays continuous and only its velocity changes, and a velocity step
+ * is not a click. So a 75x jump was something real, but "the call itself"
+ * describes WHEN it happened, not WHAT did it - and this session has already
+ * found two defects of exactly that shape in the old engine, where SetDelay
+ * shifted other channels by 32 samples and SetPaused applied no ramp at all.
+ *
+ * FOUR SCENES, each the same 480 Hz tone for the same duration:
+ *   sabit     pitch never written          the floor: what the tone alone does
+ *   bir       one 100 -> 95 change         the single boundary crossing
+ *   cok       100 <-> 95 every 100 ms      a turn crossing the boundary often
+ *   kademeli  100 -> 95 in 1% steps        the "gradual" that reportedly failed
+ *
+ * `sabit` is the control and the most important of the four. Without it a dirty
+ * reading proves nothing, because the detector has to be shown finding nothing
+ * when nothing is there.
+ *
+ * MATERIAL: 480 Hz as in the original measurement, so the numbers are
+ * comparable to what the comment reports. */
+
+const int SURE_MS = 3000;
+
+void kos(string ad, int tip)
+{
+string yol = "out/pitch_" + ad + ".wav";
+if (!tga_engine_init_offline(yol)) { println("NRT kurulamadi"); return; }
+tga_set_listener(0, 0, 0, 0);
+
+sound s;
+s.load("audio/tone480_st_48k_10s.wav");
+s.volume = 0.0;
+/* Unpositioned: no spatialiser, no HRTF, no distance gain. Only the pitch can
+touch this signal, so anything the detector finds is the pitch's. */
+s.play();
+tga_render(200);
+
+if (tip == 0)
+{
+tga_render(SURE_MS);
+}
+else if (tip == 1)
+{
+tga_render(SURE_MS / 2);
+s.pitch = 95.0;
+tga_render(SURE_MS / 2);
+}
+else if (tip == 2)
+{
+int n = SURE_MS / 100;
+for (int i = 0; i < n; i++)
+{
+s.pitch = (i % 2 == 0) ? 95.0 : 100.0;
+tga_render(100);
+}
+}
+else
+{
+/* The gradual version the comment says did not help: five 1% steps instead
+of one 5% step, so SetPitch is called five times as often. */
+tga_render(SURE_MS / 2);
+for (int i = 1; i <= 5; i++)
+{
+s.pitch = 100.0 - double(i);
+tga_render(20);
+}
+tga_render(SURE_MS / 2);
+}
+tga_engine_shutdown();
+println("  " + ad + " -> " + yol + "  (son pitch " + s.pitch + ")");
+}
+
+void main()
+{
+println("480 Hz, konumsuz ses - yalnizca pitch dokunuyor");
+println("");
+for (uint i = 0; i < ARGS.length(); i++)
+{
+if (ARGS[i] == "sabit") kos("sabit", 0);
+else if (ARGS[i] == "bir") kos("bir", 1);
+else if (ARGS[i] == "cok") kos("cok", 2);
+else if (ARGS[i] == "kademeli") kos("kademeli", 3);
+}
+}
