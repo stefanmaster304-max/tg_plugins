@@ -323,6 +323,12 @@ struct HS_SOUND {
 	std::atomic<unsigned long long> sring_written{0};
 	std::atomic<unsigned long long> sring_read{0};
 	std::atomic<bool> stream_eof{false};
+	/* A looping channel on this stream (menu music, ambiences):
+	 * the decoder restarts at EOF and keeps appending to the ring,
+	 * so the loop is seamless. Without this a streamed loop played
+	 * once and then rendered silence forever - the menu music
+	 * never looped (Jardel, 2026-12-21). */
+	std::atomic<bool> loop_stream{false};
 	std::atomic<bool> decode_stop{false};
 	std::thread decode_thread;
 	std::mutex decode_mutex;
@@ -525,6 +531,15 @@ static void stream_decode_some(HS_SOUND* s, size_t want_frames) {
 		s->decode_tmp.resize(want_frames * (size_t)s->channels);
 	float* tmp = s->decode_tmp.data();
 	size_t got = s->decoder->read_frames(tmp, want_frames);
+	if (got == 0 && s->loop_stream.load() &&
+			s->decoder->seek_frame(0)) {
+		/* Looping stream at EOF: restart the decoder and keep
+		 * appending to the ring at the same absolute position,
+		 * so the channel never sees a gap, a click or silence.
+		 * One restart per call: a file that still reads zero
+		 * after seeking to zero is empty/corrupt and ends. */
+		got = s->decoder->read_frames(tmp, want_frames);
+	}
 	if (got == 0) { s->stream_eof.store(true); return; }
 	unsigned long long written = s->sring_written.load();
 	for (size_t i = 0; i < got; i++) {
@@ -1839,6 +1854,9 @@ static HS_RESULT HS_Channel_SetChannelGroup(HS_CHANNEL* ch,
 static HS_RESULT HS_Channel_SetMode(HS_CHANNEL* ch, HS_MODE mode) {
 	if (!ch) return HS_ERR_INVALID_PARAM;
 	ch->mode = mode;
+	if (ch->sound && ch->sound->is_stream && !ch->sound->openuser)
+		ch->sound->loop_stream.store(
+			(mode & HS_LOOP_NORMAL) != 0);
 	return HS_OK;
 }
 static HS_RESULT HS_Channel_GetMode(HS_CHANNEL* ch, HS_MODE* mode) {
