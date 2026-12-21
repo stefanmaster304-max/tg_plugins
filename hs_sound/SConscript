@@ -4,7 +4,8 @@ import os
 
 plugin_env = env.Clone()
 
-# HS Sound core: own mixer + SDL3 output, Steam Audio as the single
+# HS Sound core: own mixer, WASAPI direct output on Windows and
+# SDL3 output elsewhere, Steam Audio as the single
 # spatial brain. No FMOD anywhere: decoding is vendored open single-header
 # libraries under core/vendor (stb_vorbis, dr_mp3, dr_wav), the mixer and
 # effects are core/hs_core.h + core/hs_fx.h.
@@ -29,14 +30,19 @@ if env.get("NVGT_TARGET", "") == "android": phonon_libs.append("log")
 # SDL3 static needs its platform system libraries. Most are already in
 # the inherited LIBS on Windows; setupapi/cfgmgr32/winhttp are ours
 # (winhttp is the radio transport on Windows, replacing the old net codec).
-sdl_libs = ["SDL3"]
+# On Windows there is no SDL3 in the audio path at all: WASAPI direct
+# is the output and Steam Audio the spatial brain, so the plugin does
+# not link SDL3 there (2026-12-21). The Windows system libraries stay:
+# WASAPI/COM (ole32), MMCSS via avrt at runtime, WinHTTP radio.
 if plugin_env["PLATFORM"] == "win32":
-	sdl_libs += ["user32", "gdi32", "winmm", "imm32", "ole32", "oleaut32",
+	sdl_libs = ["user32", "gdi32", "winmm", "imm32", "ole32", "oleaut32",
 		"version", "uuid", "advapi32", "setupapi", "cfgmgr32", "shell32",
 		"winhttp", "ws2_32", "crypt32", "bcrypt"]
-elif env.get("NVGT_TARGET", "") == "android":
-	sdl_libs += ["log", "android"]
 else:
+	sdl_libs = ["SDL3"]
+if env.get("NVGT_TARGET", "") == "android":
+	sdl_libs += ["log", "android"]
+elif plugin_env["PLATFORM"] != "win32":
 	sdl_libs += ["dl", "pthread", "m"]
 
 if plugin_env.get("no_shared_plugins", ARGUMENTS.get("no_shared_plugins", "0")) == "0":

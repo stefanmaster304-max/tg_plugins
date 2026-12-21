@@ -29,7 +29,14 @@
  */
 
 #pragma once
+/* SDL3 is the output backend only off Windows. On Windows the
+ * output is WASAPI direct (core/hs_wasapi.h) and Steam Audio is
+ * the spatial brain, so SDL3 is not compiled into the audio
+ * path at all: no SDL init, callback, resample or event poll
+ * can touch a moving listener there (2026-12-21). */
+#if !defined(_WIN32)
 #define HS_CORE_WITH_SDL3
+#endif
 #include "core/hs_core.h"
 #include <string.h>
 #include <atomic>

@@ -41,7 +41,7 @@ static asIScriptEngine* g_tga_as_engine = nullptr;
 #include "tga_ses_sohbeti.h"
 #include "tga_uyum.h"
 
-static std::string tga_version() { return "HS Sound 0.2"; }
+static std::string tga_version() { return "HS Sound 0.3"; }
 
 
 plugin_main(nvgt_plugin_shared* shared) {

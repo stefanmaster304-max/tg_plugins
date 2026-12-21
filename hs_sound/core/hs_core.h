@@ -448,9 +448,11 @@ struct HS_SYSTEM {
 	SDL_AudioStream* out_stream = nullptr;
 	SDL_AudioDeviceID out_device = 0;
 	SDL_AudioStream* rec_stream = nullptr;
-	void* wasapi_state = nullptr;
 	HS_SOUND* rec_sound = nullptr;
 	bool sdl_audio_init = false;
+#endif
+#if defined(_WIN32)
+	void* wasapi_state = nullptr;
 #endif
 	bool recording = false;
 	unsigned long long record_pos = 0;
@@ -513,11 +515,32 @@ static bool source_frame(HS_CHANNEL* ch, int64_t idx, float* dst) {
 static void stream_decode_some(HS_SOUND* s, size_t want_frames);
 static void stream_thread_main(HS_SOUND* s) {
 	while (!s->decode_stop.load()) {
-		unsigned long long written = s->sring_written.load();
-		unsigned long long read = s->sring_read.load();
-		size_t buffered = (size_t)(written - read);
-		if (s->stream_eof.load()) break;
-		if (buffered < s->sring_cap * 3 / 4) {
+		/* Signed on purpose: if the render cursor ever passes the
+		 * decode cursor (decode thread starved past the ring
+		 * headroom, e.g. the decoder reopen at a loop point on a
+		 * busy Windows machine), written - read in unsigned wraps
+		 * to a huge "buffered" and this thread slept forever:
+		 * the stream went silent at the end of the track and
+		 * never looped, while the channel still reported
+		 * playing (menu music, Jardel 2026-12-21). */
+		int64_t buffered = (int64_t)s->sring_written.load()
+			- (int64_t)s->sring_read.load();
+		if (s->stream_eof.load()) {
+			/* A looping stream must not die at EOF: if the
+			 * restart inside stream_decode_some failed once
+			 * (transient seek/read failure), retry here
+			 * instead of exiting and leaving silence. */
+			if (!s->loop_stream.load()) break;
+			s->stream_eof.store(false);
+			stream_decode_some(s, s->sring_cap / 4);
+			if (s->stream_eof.load()) {
+				std::unique_lock<std::mutex> lk(s->decode_mutex);
+				s->decode_cv.wait_for(lk,
+					std::chrono::milliseconds(50));
+			}
+			continue;
+		}
+		if (buffered < (int64_t)(s->sring_cap * 3 / 4)) {
 			stream_decode_some(s, s->sring_cap / 4);
 		} else {
 			std::unique_lock<std::mutex> lk(s->decode_mutex);
@@ -525,20 +548,38 @@ static void stream_thread_main(HS_SOUND* s) {
 		}
 	}
 }
+/* Decode threads feed a 400 ms ring against an MMCSS Pro Audio
+ * render thread and a busy game thread; on Windows give them a
+ * notch of priority so a loop-point decoder reopen is not
+ * starved past the ring headroom. */
+static void start_decode_thread(HS_SOUND* s) {
+	s->decode_thread = std::thread(stream_thread_main, s);
+#if defined(_WIN32)
+	SetThreadPriority((HANDLE)s->decode_thread.native_handle(),
+		THREAD_PRIORITY_ABOVE_NORMAL);
+#endif
+}
 static void stream_decode_some(HS_SOUND* s, size_t want_frames) {
 	if (!s->decoder || s->stream_eof.load()) return;
 	if (s->decode_tmp.size() < want_frames * (size_t)s->channels)
 		s->decode_tmp.resize(want_frames * (size_t)s->channels);
 	float* tmp = s->decode_tmp.data();
 	size_t got = s->decoder->read_frames(tmp, want_frames);
-	if (got == 0 && s->loop_stream.load() &&
-			s->decoder->seek_frame(0)) {
-		/* Looping stream at EOF: restart the decoder and keep
-		 * appending to the ring at the same absolute position,
-		 * so the channel never sees a gap, a click or silence.
-		 * One restart per call: a file that still reads zero
-		 * after seeking to zero is empty/corrupt and ends. */
-		got = s->decoder->read_frames(tmp, want_frames);
+	/* Looping stream at EOF: restart the decoder and keep
+	 * appending to the ring at the same absolute position, so
+	 * the channel never sees a gap, a click or silence. A
+	 * partial final chunk (got < want) restarts in this same
+	 * call too, so the reopen work starts one decode chunk
+	 * earlier instead of after a short fill. Bounded restarts:
+	 * a file that still reads zero after seeking to zero is
+	 * empty/corrupt and ends. */
+	for (int restarts = 0; got < want_frames && restarts < 4
+			&& s->loop_stream.load()
+			&& s->decoder->seek_frame(0); restarts++) {
+		size_t more = s->decoder->read_frames(
+			tmp + got * (size_t)s->channels, want_frames - got);
+		if (more == 0) break;
+		got += more;
 	}
 	if (got == 0) { s->stream_eof.store(true); return; }
 	unsigned long long written = s->sring_written.load();
@@ -645,6 +686,12 @@ static void render_channel(HS_SYSTEM* sys, HS_CHANNEL* ch, int frames,
 		 * its own output measures below -90 dBFS for a run of
 		 * blocks, so reverb/HRTF tails ring out untouched; only
 		 * then is it skipped, writing the same digital silence it
+		 * Minimum grace is 8 silent + 4 quiet blocks (~128 ms):
+		 * walking churns one-shots (footsteps), and at the old
+		 * 48-block minimum every ended step kept a full HRTF
+		 * convolution running on silence for half a second, a
+		 * load that exists only while moving. The peak guard
+		 * below is unchanged, so an audible tail still rings.
 		 * was already producing. The reflection pool is fed
 		 * through the chain while it runs and rings out in the
 		 * world DSP after, so skipping the feed does not cut the
@@ -660,8 +707,8 @@ static void render_channel(HS_SYSTEM* sys, HS_CHANNEL* ch, int frames,
 			ch->dsp_silent_blocks++;
 			if (peak < 3.0e-5f) ch->dsp_quiet_blocks++;
 			else ch->dsp_quiet_blocks = 0;
-			if ((ch->dsp_silent_blocks >= 32 &&
-					ch->dsp_quiet_blocks >= 16) ||
+			if ((ch->dsp_silent_blocks >= 8 &&
+					ch->dsp_quiet_blocks >= 4) ||
 					ch->dsp_silent_blocks >= 1024)
 				ch->dsp_skipped = true;
 		}
@@ -674,10 +721,30 @@ static void render_channel(HS_SYSTEM* sys, HS_CHANNEL* ch, int frames,
 	if (!s || s->released) { ch->ended = true; return; }
 	/* Feed sources. */
 	if (s->is_stream && s->decode_sync) {
-		unsigned long long written = s->sring_written.load();
-		unsigned long long read = s->sring_read.load();
-		if (written - read < s->sring_cap * 3 / 4)
+		/* Signed, same underflow guard as the decode thread. */
+		int64_t buffered = (int64_t)s->sring_written.load()
+			- (int64_t)s->sring_read.load();
+		if (buffered < (int64_t)(s->sring_cap * 3 / 4))
 			stream_decode_some(s, s->sring_cap / 4);
+	}
+	/* Stream underrun hold: never advance the render cursor
+	 * past what the decoder has written. Advancing through
+	 * silence is what let read overtake written and wedge the
+	 * decode thread (see stream_thread_main); holding here
+	 * turns a decode stall into a short gap at the exact loop
+	 * point and playback resumes sample-exact when decoding
+	 * catches up. A stream that truly ended (EOF with no loop
+	 * restart) ends the channel honestly instead of reporting
+	 * playing silence forever. */
+	if (s->is_stream && !s->openuser && s->sring_cap > 0
+			&& ch->rs.pos >= (double)s->sring_written.load()
+				- (s->stream_eof.load() ? 0.0 : 64.0)) {
+		if (s->stream_eof.load()) {
+			ch->ended = true;
+			ch->playing.store(false);
+		}
+		run_chain(sys, ch->dsps, ch->buf.data(), frames);
+		return;
 	}
 	if (s->openuser && s->ex.pcmreadcallback) {
 		unsigned long long written = s->ring_written.load();
@@ -778,9 +845,16 @@ static void render_channel(HS_SYSTEM* sys, HS_CHANNEL* ch, int frames,
 		ch->rs.pos += step;
 		ch->source_pos = s->is_stream && !s->openuser
 			? (double)s->stream_base_frame + ch->rs.pos : ch->rs.pos;
-		if (s->is_stream)
-			s->sring_read.store((unsigned long long)std::max(0.0, ch->rs.pos),
+		if (s->is_stream) {
+			/* Clamp to written: the decode thread's buffered
+			 * math must never see read ahead of written. */
+			unsigned long long rp =
+				(unsigned long long)std::max(0.0, ch->rs.pos);
+			unsigned long long wp = s->sring_written.load(
 				std::memory_order_relaxed);
+			s->sring_read.store(rp < wp ? rp : wp,
+				std::memory_order_relaxed);
+		}
 		/* End of a non-looping sample. */
 		if (!s->is_stream && !s->openuser && !(ch->mode & HS_LOOP_NORMAL)) {
 			int64_t len = (int64_t)(s->pcm.size() /
@@ -1001,6 +1075,21 @@ static void wav_write_header(HS_SYSTEM* sys) {
 	w16(4); w16(16);
 	std::fwrite("data", 1, 4, sys->wav_file); w32(data);
 }
+/* Last output-open failure, in words: stage plus the backend error.
+   A bare false here muted a whole game with no diagnosable reason
+   (New World, 2026-12-21), so every failure path records exactly
+   what the backend said. Declared unconditionally: the engine reads
+   it on every platform, including a build with neither backend. */
+static std::string g_hs_last_output_error;
+#if defined(_WIN32)
+#include "hs_wasapi.h"
+static bool hs_open_output(HS_SYSTEM* sys) {
+	return wasapi_open_output(sys);
+}
+static void hs_close_output(HS_SYSTEM* sys) {
+	wasapi_close_output(sys);
+}
+#endif
 #if defined(HS_CORE_WITH_SDL3)
 static void SDLCALL sdl_out_cb(void* userdata, SDL_AudioStream* stream,
 		int additional, int /*total*/) {
@@ -1021,18 +1110,7 @@ static void SDLCALL sdl_out_cb(void* userdata, SDL_AudioStream* stream,
 	SDL_PutAudioStreamData(stream, buf.data(),
 		frames * 2 * (int)sizeof(float));
 }
-/* Last output-open failure, in words: stage plus the SDL error.
-   A bare false here muted a whole game with no diagnosable
-   reason (New World, 2026-12-21), so every failure path records
-   exactly what SDL said. */
-static std::string g_hs_last_output_error;
-#include "hs_wasapi.h"
-static bool sdl_open_output(HS_SYSTEM* sys) {
-#if defined(_WIN32)
-	/* SDL3 in NVGT's windev set has no Windows audio backend;
-	   WASAPI direct is the Windows output (hs_wasapi.h). */
-	return wasapi_open_output(sys);
-#endif
+static bool hs_open_output(HS_SYSTEM* sys) {
 	if (!sys->sdl_audio_init) {
 		SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "512");
 		if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {
@@ -1100,10 +1178,7 @@ static bool sdl_open_output(HS_SYSTEM* sys) {
 		+ " (playback devices listed: " + std::to_string(count) + ")";
 	return false;
 }
-static void sdl_close_output(HS_SYSTEM* sys) {
-#if defined(_WIN32)
-	wasapi_close_output(sys);
-#endif
+static void hs_close_output(HS_SYSTEM* sys) {
 	if (sys->out_stream) {
 		SDL_DestroyAudioStream(sys->out_stream);
 		sys->out_stream = nullptr;
@@ -1190,8 +1265,8 @@ static HS_RESULT HS_System_Init(HS_SYSTEM* sys, int maxchannels,
 		if (!sys->wav_file) return HS_ERR_OUTPUT;
 		hscore::wav_write_header(sys);
 	} else if (sys->output == HS_OUTPUTTYPE_AUTODETECT) {
-#if defined(HS_CORE_WITH_SDL3)
-		if (!hscore::sdl_open_output(sys)) return HS_ERR_OUTPUT;
+#if defined(HS_CORE_WITH_SDL3) || defined(_WIN32)
+		if (!hscore::hs_open_output(sys)) return HS_ERR_OUTPUT;
 #endif
 	}
 	sys->initialized = true;
@@ -1332,8 +1407,10 @@ static HS_RESULT HS_System_Update(HS_SYSTEM* sys) {
 }
 static HS_RESULT HS_System_Close(HS_SYSTEM* sys) {
 	if (!sys) return HS_ERR_INVALID_PARAM;
+#if defined(HS_CORE_WITH_SDL3) || defined(_WIN32)
+	hscore::hs_close_output(sys);
+#endif
 #if defined(HS_CORE_WITH_SDL3)
-	hscore::sdl_close_output(sys);
 	if (sys->rec_stream) {
 		SDL_DestroyAudioStream(sys->rec_stream);
 		sys->rec_stream = nullptr;
@@ -1404,7 +1481,13 @@ static HS_RESULT HS_System_GetCPUUsage(HS_SYSTEM* sys, HS_CPU_USAGE* usage) {
 static HS_RESULT HS_System_GetNumDrivers(HS_SYSTEM* sys, int* num) {
 	if (!sys || !num) return HS_ERR_INVALID_PARAM;
 	*num = 0;
-#if defined(HS_CORE_WITH_SDL3)
+#if defined(_WIN32)
+	/* WASAPI follows the system default device (with recovery onto
+	 * the next active endpoint); there is no SDL device list to
+	 * enumerate, and enumerating one used to initialise SDL audio
+	 * on Windows just to ask. */
+	*num = 1;
+#elif defined(HS_CORE_WITH_SDL3)
 	if (!sys->sdl_audio_init) {
 		if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) return HS_ERR_OUTPUT;
 		sys->sdl_audio_init = true;
@@ -1421,7 +1504,11 @@ static HS_RESULT HS_System_GetDriverInfo(HS_SYSTEM* sys, int index,
 		int* /*mode*/, int* /*channels*/) {
 	if (!sys) return HS_ERR_INVALID_PARAM;
 	if (name && namelen > 0) name[0] = 0;
-#if defined(HS_CORE_WITH_SDL3)
+#if defined(_WIN32)
+	if (index == 0 && name && namelen > 0)
+		std::snprintf(name, (size_t)namelen,
+			"WASAPI (default device)");
+#elif defined(HS_CORE_WITH_SDL3)
 	int count = 0;
 	SDL_AudioDeviceID* devs = SDL_GetAudioPlaybackDevices(&count);
 	if (devs && index >= 0 && index < count && name && namelen > 0) {
@@ -1452,11 +1539,11 @@ static HS_RESULT HS_System_SetDriver(HS_SYSTEM* sys, int driver) {
 	}
 #endif
 	sys->out_device_index = driver;
-#if defined(HS_CORE_WITH_SDL3)
+#if defined(HS_CORE_WITH_SDL3) || defined(_WIN32)
 	if (sys->initialized && sys->output == HS_OUTPUTTYPE_AUTODETECT) {
 		/* Reopen on the chosen device; the graph and clock survive. */
-		hscore::sdl_close_output(sys);
-		if (!hscore::sdl_open_output(sys)) return HS_ERR_OUTPUT;
+		hscore::hs_close_output(sys);
+		if (!hscore::hs_open_output(sys)) return HS_ERR_OUTPUT;
 	}
 #endif
 	return HS_OK;
@@ -1500,7 +1587,10 @@ static HS_RESULT HS_System_RecordStart(HS_SYSTEM* sys, int driver,
 		HS_SOUND* sound, HS_BOOL /*loop*/) {
 	if (!sys || !sound) return HS_ERR_INVALID_PARAM;
 	sys->in_device_index = driver;
-#if defined(HS_CORE_WITH_SDL3)
+#if defined(_WIN32)
+	(void)sound;
+	return HS_ERR_OUTPUT;
+#elif defined(HS_CORE_WITH_SDL3)
 	if (!sys->sdl_audio_init) {
 		if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) return HS_ERR_OUTPUT;
 		sys->sdl_audio_init = true;
@@ -1517,7 +1607,9 @@ static HS_RESULT HS_System_RecordStart(HS_SYSTEM* sys, int driver,
 	sys->rec_stream = st;
 	SDL_ResumeAudioStreamDevice(st);
 #endif
+#if defined(HS_CORE_WITH_SDL3)
 	sys->rec_sound = sound;
+#endif
 	sys->recording = true;
 	sys->record_pos = 0;
 	return HS_OK;
@@ -1644,7 +1736,7 @@ static HS_RESULT create_sound_impl(HS_SYSTEM* sys, const char* name,
 			/* Pre-fill so the first block already has audio. */
 			stream_decode_some(s, s->sring_cap / 2);
 			if (!s->decode_sync)
-				s->decode_thread = std::thread(stream_thread_main, s);
+				start_decode_thread(s);
 		}
 	}
 	std::lock_guard<std::recursive_mutex> lk(sys->mutex);
@@ -1886,7 +1978,7 @@ static HS_RESULT HS_Channel_SetPosition(HS_CHANNEL* ch,
 		s->decode_stop.store(false);
 		hscore::stream_decode_some(s, s->sring_cap / 2);
 		if (!s->decode_sync)
-			s->decode_thread = std::thread(hscore::stream_thread_main, s);
+			hscore::start_decode_thread(s);
 		s->stream_base_frame = (int64_t)frame;
 		ch->rs.pos = 0;
 		ch->source_pos = frame;
