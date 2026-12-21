@@ -1350,7 +1350,7 @@ static FMOD_RESULT tga_dsp_stereo_isle(tga_dsp_state* st, const float* inbuffer,
 	bp.direction = IPLVector3{ dx, dy, dz };
 	bp.interpolation = IPL_HRTFINTERPOLATION_BILINEAR;
 	bp.spatialBlend = karisim;
-	bp.hrtf = g_tga_hrtf;
+	bp.hrtf = g_tga_hrtf.load(std::memory_order_relaxed);
 	iplBinauralEffectApply(st->binaural, &bp, &st->direct_out, &st->stereo_out);
 
 	for (unsigned int i = 0; i < length; i++) {
@@ -1392,11 +1392,11 @@ static FMOD_RESULT F_CALL tga_dsp_read_cb(FMOD_DSP_STATE* dsp_state,
 		g_tga_kismi_son.store(length, std::memory_order_relaxed);
 	}
 	if (st) g_tga_son_kare.store(st->frame, std::memory_order_relaxed);
-	if (!st || !st->binaural || !g_tga_hrtf || !st->mono_in.data || !st->stereo_out.data
+	if (!st || !st->binaural || !g_tga_hrtf.load(std::memory_order_relaxed) || !st->mono_in.data || !st->stereo_out.data
 		|| outch != 2 || (int)length > st->frame) {
 		if (!st) g_tga_pt_durum.fetch_add(1, std::memory_order_relaxed);
 		else if (!st->binaural) g_tga_pt_binaural.fetch_add(1, std::memory_order_relaxed);
-		else if (!g_tga_hrtf) g_tga_pt_hrtf.fetch_add(1, std::memory_order_relaxed);
+		else if (!g_tga_hrtf.load(std::memory_order_relaxed)) g_tga_pt_hrtf.fetch_add(1, std::memory_order_relaxed);
 		else if (!st->mono_in.data || !st->stereo_out.data) g_tga_pt_tampon.fetch_add(1, std::memory_order_relaxed);
 		else if (outch != 2) g_tga_pt_kanal.fetch_add(1, std::memory_order_relaxed);
 		else g_tga_pt_uzunluk.fetch_add(1, std::memory_order_relaxed);
@@ -1729,7 +1729,7 @@ static FMOD_RESULT tga_dsp_mono_isle(tga_dsp_state* st, const float* inbuffer,
 	hundredth of a unit of movement swings the image 180 degrees. The game
 	reaches that state - the src box clips the source onto the listener. */
 	bp.spatialBlend = karisim;
-	bp.hrtf = g_tga_hrtf;
+	bp.hrtf = g_tga_hrtf.load(std::memory_order_relaxed);
 	iplBinauralEffectApply(st->binaural, &bp, zincir, &st->stereo_out);
 
 	for (unsigned int i = 0; i < length; i++) {
@@ -2056,7 +2056,7 @@ static void tga_refl_dunya_kare(tga_refl_dunya_durum& d) {
 	const bool duz = !g_tga_hrtf_acik.load(std::memory_order_relaxed);
 	IPLAmbisonicsDecodeEffectParams dp{};
 	dp.order = 2;
-	dp.hrtf = g_tga_hrtf;
+	dp.hrtf = g_tga_hrtf.load(std::memory_order_relaxed);
 	float rx, ry, rz, ax, ay, az;
 	tga_listener_frame(g_tga_lrot.load(std::memory_order_relaxed), rx, ry, rz, ax, ay, az);
 	dp.orientation.right = IPLVector3{rx, ry, rz};
@@ -2806,7 +2806,7 @@ static bool tga_dsp_create(FMOD_DSP** out, std::shared_ptr<tga_space_snapshot> s
 	const auto tb0 = std::chrono::steady_clock::now();
 	const unsigned long long cyc0 = tga_cycles_now();
 	IPLBinauralEffectSettings bs{};
-	bs.hrtf = g_tga_hrtf;
+	bs.hrtf = g_tga_hrtf.load(std::memory_order_relaxed);
 	const IPLerror bres = iplBinauralEffectCreate(g_tga_ipl, &g_tga_ipl_settings, &bs, &st->binaural);
 	const unsigned long long cyc = tga_cycles_now() - cyc0;
 	const unsigned long long duvar = (unsigned long long)

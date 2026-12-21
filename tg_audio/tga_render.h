@@ -33,6 +33,7 @@ rendering only exists offline; this one is what a device needs. */
 static void tga_update() {
 	tga_system_update();
 	tga_drain_pending(false);
+	tga_hrtf_housekeeping();
 	/* AKIS SAGLIGI YOKLAMASI KALDIRILDI. FMOD_Sound_GetOpenState'in starving
 	ve percentbuffered alanlari yerel dosya akislarinda KOR -- kirmaya
 	calisarak olculdu (40 akis, 1 ms tampon, 5.6 MB ogg, senkron besleme

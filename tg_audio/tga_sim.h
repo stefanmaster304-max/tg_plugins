@@ -1607,7 +1607,7 @@ static void tga_sim_kurulum_yap(tga_sim_kurulum& k) {
 	}
 	IPLAmbisonicsDecodeEffectSettings ds{};
 	ds.speakerLayout.type = IPL_SPEAKERLAYOUTTYPE_STEREO;
-	ds.hrtf = g_tga_hrtf;
+	ds.hrtf = g_tga_hrtf.load(std::memory_order_relaxed);
 	ds.maxOrder = 2;
 	if (iplAmbisonicsDecodeEffectCreate(g_tga_ipl, &g_tga_ipl_settings, &ds, &c.dec) != IPL_STATUS_SUCCESS)
 		c.dec = nullptr;

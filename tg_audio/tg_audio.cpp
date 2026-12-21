@@ -97,6 +97,11 @@ plugin_main(nvgt_plugin_shared* shared) {
 	e->RegisterGlobalFunction("int tga_phonon_sample_rate()", asFUNCTION(tga_phonon_sample_rate), asCALL_CDECL);
 	e->RegisterGlobalFunction("void tga_set_hrtf_rms(bool)", asFUNCTION(tga_set_hrtf_rms), asCALL_CDECL);
 	e->RegisterGlobalFunction("bool tga_get_hrtf_rms()", asFUNCTION(tga_get_hrtf_rms), asCALL_CDECL);
+	/* HRTF profiles: empty path = built-in default. Load is async;
+	 * tga_hrtf_status: 0 applied, 1 loading, 2 failed (old kept). */
+	e->RegisterGlobalFunction("bool tga_set_hrtf_sofa(const string&in, double)", asFUNCTION(tga_set_hrtf_sofa), asCALL_CDECL);
+	e->RegisterGlobalFunction("int tga_hrtf_status()", asFUNCTION(tga_hrtf_status), asCALL_CDECL);
+	e->RegisterGlobalFunction("string tga_hrtf_current()", asFUNCTION(tga_hrtf_current), asCALL_CDECL);
 	/* The Steam Audio scene, see tga_scene.h. tga_scene_generation is the
 	diagnostic a test reads to prove a commit happened. */
 	e->RegisterGlobalFunction("bool sound_scene_add_acoustic(const string &in, float, float, float, float, float, float, float)", asFUNCTION(tga_scene_add_acoustic), asCALL_CDECL);

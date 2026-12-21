@@ -789,6 +789,7 @@ static void tga_autopump() {
 	g_tga_autopump_iceride = true;
 	g_tga_autopump_sayisi.fetch_add(1, std::memory_order_relaxed);
 	tga_drain_pending(false);
+	tga_hrtf_housekeeping();
 	/* Slides (volume/pitch/pan) e rampas de bus tambem so avancavam em
 	 * tga_update(): num jogo que nunca chama, um slide_pitch de motor ou
 	 * um crossfade por slide_volume simplesmente congelava no valor
