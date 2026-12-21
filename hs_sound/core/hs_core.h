@@ -87,6 +87,10 @@ typedef HS_RESULT (HS_CALL *HS_FILE_READ_CALLBACK)(void* handle, void* buffer,
 	unsigned int sizebytes, unsigned int* bytesread, void* userdata);
 typedef HS_RESULT (HS_CALL *HS_FILE_SEEK_CALLBACK)(void* handle,
 	unsigned int pos, void* userdata);
+/* Wake a blocked fileuserread so a decode thread can be joined at
+ * once (radio stall at shutdown). Does not close or free anything:
+ * fileuserclose still runs later, from the decoder's destruction. */
+typedef void (HS_CALL *HS_FILE_ABORT_CALLBACK)(void* handle, void* userdata);
 typedef HS_RESULT (HS_CALL *HS_SOUND_PCMREADCALLBACK)(HS_SOUND* sound,
 	void* data, unsigned int datalen);
 typedef HS_RESULT (HS_CALL *HS_SOUND_PCMSETPOSCALLBACK)(HS_SOUND* sound,
@@ -104,6 +108,7 @@ struct HS_CREATESOUNDEXINFO {
 	HS_FILE_CLOSE_CALLBACK fileuserclose = nullptr;
 	HS_FILE_READ_CALLBACK fileuserread = nullptr;
 	HS_FILE_SEEK_CALLBACK fileuserseek = nullptr;
+	HS_FILE_ABORT_CALLBACK fileuserabort = nullptr;
 	void* fileuserdata = nullptr;
 	HS_SOUND_PCMREADCALLBACK pcmreadcallback = nullptr;
 	HS_SOUND_PCMSETPOSCALLBACK pcmsetposcallback = nullptr;
@@ -208,6 +213,22 @@ struct Resampler {
 	 * voices; a table lookup is the same mathematics at a fraction of
 	 * the cost, and phase quantisation at 1/512 frame is inaudible. */
 	struct Table { float k[PHASES][TAPS]; };
+	/* Cutoff in render is 0.92 * min(1, 1/step), so keys span
+	 * 0..236. Building one table in the audio callback measured
+	 * ~0.9 ms and 64 KiB allocated, and a pitch slide (car engine
+	 * 1.0 -> 1.85) crosses ~108 keys: that stall landed on top of
+	 * a mixer already at ~69% of its block budget. Every table is
+	 * therefore built once, on the game thread, at engine init
+	 * (warm_tables); the callback only ever looks one up. The
+	 * mathematics is unchanged, so the tables are bit-identical. */
+	static const int MAX_KEY = 236;
+	static void warm_tables() {
+		static std::once_flag once;
+		std::call_once(once, [] {
+			for (int key = 0; key <= MAX_KEY; key++)
+				table_for(key / 256.0);
+		});
+	}
 	static const Table& table_for(double cutoff) {
 		static std::mutex m;
 		static std::vector<std::pair<int, std::unique_ptr<Table>>> cache;
@@ -217,6 +238,12 @@ struct Resampler {
 		auto tab = std::make_unique<Table>();
 		const double pi = 3.141592653589793;
 		double c = key / 256.0;
+		/* Blackman window: same 32 values for every phase and key,
+		 * computed once per table instead of once per tap. */
+		double wtab[TAPS];
+		for (int i = 0; i < TAPS; i++)
+			wtab[i] = 0.42 - 0.5 * std::cos(2 * pi * i / (TAPS - 1))
+				+ 0.08 * std::cos(4 * pi * i / (TAPS - 1));
 		for (int ph = 0; ph < PHASES; ph++) {
 			double frac = (double)ph / PHASES;
 			double sum = 0;
@@ -224,9 +251,7 @@ struct Resampler {
 				double x = (i - TAPS / 2 + 1) - frac;
 				double s = (std::fabs(x) < 1e-9) ? c
 					: std::sin(pi * c * x) / (pi * x);
-				double w = 0.42 - 0.5 * std::cos(2 * pi * i / (TAPS - 1))
-					+ 0.08 * std::cos(4 * pi * i / (TAPS - 1));
-				tab->k[ph][i] = (float)(s * w);
+				tab->k[ph][i] = (float)(s * wtab[i]);
 				sum += tab->k[ph][i];
 			}
 			if (sum != 0)
@@ -259,6 +284,7 @@ struct HS_DSP {
 	HS_DSP_TYPE type = HS_DSP_TYPE_UNKNOWN;
 	std::unique_ptr<hsfx::Fx> fx;
 	bool released = false;
+	bool reaping = false; /* Update is freeing this outside the mutex */
 	bool in_graph = false;
 	int idle_blocks = 0;
 	std::vector<float> scratch_in, scratch_out;
@@ -295,6 +321,14 @@ struct HS_SOUND {
 	std::condition_variable decode_cv;
 	bool decode_sync = false; /* NRT: decode inside render */
 	int64_t stream_base_frame = 0; /* absolute frame of ring position 0 */
+	void* file_handle = nullptr; /* callback source handle, for abort */
+	bool reaping = false; /* Update is freeing this outside the mutex */
+	/* Scratch reused by stream_decode_some / push_fill so neither
+	 * the decode thread nor the audio callback allocates per fill.
+	 * Each is touched by one thread at a time (prefill/seek join
+	 * the decode thread first; push_fill runs only in render). */
+	std::vector<float> decode_tmp;
+	std::vector<int16_t> push_tmp;
 };
 
 struct HS_CHANNELGROUP {
@@ -356,6 +390,12 @@ struct HS_SYSTEM {
 	std::vector<HS_SOUND*> sounds;
 	std::atomic<unsigned long long> clock{0};
 	std::vector<float> mix_buf;
+	/* Render/Update scratch, sized once: the audio callback and
+	 * the offline renderer allocate nothing per block. ranked is
+	 * only touched under mutex in render_block. */
+	std::vector<HS_CHANNEL*> ranked_scratch;
+	std::vector<float> update_buf;
+	std::vector<int16_t> update_pcm;
 	/* Offline wav writer. */
 	std::string wav_path;
 	std::FILE* wav_file = nullptr;
@@ -449,8 +489,10 @@ static void stream_thread_main(HS_SOUND* s) {
 }
 static void stream_decode_some(HS_SOUND* s, size_t want_frames) {
 	if (!s->decoder || s->stream_eof.load()) return;
-	std::vector<float> tmp(want_frames * (size_t)s->channels);
-	size_t got = s->decoder->read_frames(tmp.data(), want_frames);
+	if (s->decode_tmp.size() < want_frames * (size_t)s->channels)
+		s->decode_tmp.resize(want_frames * (size_t)s->channels);
+	float* tmp = s->decode_tmp.data();
+	size_t got = s->decoder->read_frames(tmp, want_frames);
 	if (got == 0) { s->stream_eof.store(true); return; }
 	unsigned long long written = s->sring_written.load();
 	for (size_t i = 0; i < got; i++) {
@@ -464,9 +506,12 @@ static void push_fill(HS_SOUND* s) {
 	/* Voice-chat PCM callback: ask it to fill one chunk of the ring. */
 	if (!s->ex.pcmreadcallback || s->ring_frames == 0) return;
 	size_t chunk = s->ring_frames / 4;
-	std::vector<int16_t> tmp(chunk * (size_t)s->channels, 0);
-	s->ex.pcmreadcallback(s, tmp.data(),
-		(unsigned int)(tmp.size() * sizeof(int16_t)));
+	if (s->push_tmp.size() < chunk * (size_t)s->channels)
+		s->push_tmp.assign(chunk * (size_t)s->channels, 0);
+	int16_t* tmp = s->push_tmp.data();
+	std::fill(tmp, tmp + chunk * (size_t)s->channels, (int16_t)0);
+	s->ex.pcmreadcallback(s, tmp,
+		(unsigned int)(chunk * (size_t)s->channels * sizeof(int16_t)));
 	unsigned long long written = s->ring_written.load();
 	for (size_t i = 0; i < chunk; i++) {
 		size_t slot = (size_t)((written + i) % s->ring_frames);
@@ -715,7 +760,11 @@ static void render_block(HS_SYSTEM* sys, float* out, int frames) {
 			if (!ch->paused.load() && !ch->stopped.load() && !ch->ended)
 				active++;
 		if (active > sys->software_channels) {
-			std::vector<HS_CHANNEL*> ranked;
+			/* Member scratch under the graph mutex: a fresh
+			 * vector here reallocated ~7 times per block
+			 * (measured 9 allocs/block at 100 voices). */
+			std::vector<HS_CHANNEL*>& ranked = sys->ranked_scratch;
+			ranked.clear();
 			for (HS_CHANNEL* ch : sys->channels)
 				if (!ch->paused.load() && !ch->stopped.load() && !ch->ended)
 					ranked.push_back(ch);
@@ -772,17 +821,20 @@ static void SDLCALL sdl_out_cb(void* userdata, SDL_AudioStream* stream,
 	HS_SYSTEM* sys = (HS_SYSTEM*)userdata;
 	int frames = additional / (int)(sizeof(float) * 2);
 	if (frames <= 0) return;
-	/* Render in fixed blocks so the spatialiser frame size is the same
-	 * on device and offline. */
+	/* Render in fixed blocks so the spatialiser frame size is the
+	 * same on device and offline, handing each block to SDL as it
+	 * is rendered: the scratch never grows past one block, however
+	 * many frames the device asks for. */
 	static thread_local std::vector<float> buf;
-	if ((int)buf.size() < frames * 2) buf.resize((size_t)frames * 2);
+	if ((int)buf.size() < sys->block * 2) buf.resize((size_t)sys->block * 2);
 	int done = 0;
 	while (done < frames) {
 		int n = std::min(sys->block, frames - done);
-		render_block(sys, buf.data() + (size_t)done * 2, n);
+		render_block(sys, buf.data(), n);
+		SDL_PutAudioStreamData(stream, buf.data(),
+			n * 2 * (int)sizeof(float));
 		done += n;
 	}
-	SDL_PutAudioStreamData(stream, buf.data(), frames * 2 * (int)sizeof(float));
 }
 static bool sdl_open_output(HS_SYSTEM* sys) {
 	if (!sys->sdl_audio_init) {
@@ -818,10 +870,18 @@ static void free_dsp(HS_DSP* d) {
 	if (d->custom && d->desc.release) d->desc.release(&d->state);
 	delete d;
 }
-static void free_sound(HS_SOUND* s) {
-	if (!s) return;
+/* Stop the decode thread and wake a read blocked in the file
+ * callbacks (a stalled radio station waits up to its 10 s read
+ * deadline otherwise, and shutdown joined it for that long). */
+static void abort_decode(HS_SOUND* s) {
 	s->decode_stop.store(true);
 	s->decode_cv.notify_all();
+	if (s->ex.fileuserabort && s->file_handle)
+		s->ex.fileuserabort(s->file_handle, s->ex.fileuserdata);
+}
+static void free_sound(HS_SOUND* s) {
+	if (!s) return;
+	abort_decode(s);
 	if (s->decode_thread.joinable()) s->decode_thread.join();
 	delete s;
 }
@@ -867,12 +927,17 @@ static HS_RESULT HS_System_SetStreamBufferSize(HS_SYSTEM* sys,
 static HS_RESULT HS_System_Init(HS_SYSTEM* sys, int maxchannels,
 		HS_INITFLAGS flags, void* extradriverdata) {
 	if (!sys) return HS_ERR_INVALID_PARAM;
+	/* Resampler kernel tables are built here, on the game thread,
+	 * once per process, before any device callback can run. */
+	hscore::Resampler::warm_tables();
 	std::lock_guard<std::recursive_mutex> lk(sys->mutex);
 	sys->max_channels = maxchannels > 0 ? maxchannels : 512;
+	sys->ranked_scratch.reserve((size_t)sys->max_channels);
 	sys->stream_from_update = (flags & HS_INIT_STREAM_FROM_UPDATE) != 0;
 	sys->master = new HS_CHANNELGROUP();
 	sys->master->system = sys;
 	sys->master->name = "master";
+	sys->master->buf.assign((size_t)sys->block * 2, 0.0f);
 	sys->groups.push_back(sys->master);
 	if (sys->output == HS_OUTPUTTYPE_WAVWRITER_NRT) {
 		sys->wav_path = extradriverdata ? (const char*)extradriverdata : "";
@@ -891,14 +956,19 @@ static HS_RESULT HS_System_Update(HS_SYSTEM* sys) {
 	if (!sys || !sys->initialized) return HS_ERR_INVALID_PARAM;
 	if (sys->output == HS_OUTPUTTYPE_WAVWRITER_NRT ||
 			sys->output == HS_OUTPUTTYPE_NOSOUND_NRT) {
-		std::vector<float> buf((size_t)sys->block * 2);
+		if (sys->update_buf.size() < (size_t)sys->block * 2)
+			sys->update_buf.assign((size_t)sys->block * 2, 0.0f);
+		std::vector<float>& buf = sys->update_buf;
 		hscore::render_block(sys, buf.data(), sys->block);
 		if (sys->wav_file) {
-			std::vector<int16_t> pcm((size_t)sys->block * 2);
-			for (size_t i = 0; i < pcm.size(); i++)
+			if (sys->update_pcm.size() < (size_t)sys->block * 2)
+				sys->update_pcm.assign((size_t)sys->block * 2, 0);
+			std::vector<int16_t>& pcm = sys->update_pcm;
+			for (size_t i = 0; i < (size_t)sys->block * 2; i++)
 				pcm[i] = (int16_t)std::lround(
 					hscore::clampf(buf[i], -1.0f, 1.0f) * 32767.0f);
-			std::fwrite(pcm.data(), 2, pcm.size(), sys->wav_file);
+			std::fwrite(pcm.data(), 2, (size_t)sys->block * 2,
+				sys->wav_file);
 			sys->wav_frames += (unsigned long long)sys->block;
 			hscore::wav_write_header(sys);
 			std::fseek(sys->wav_file, 0, SEEK_END);
@@ -935,29 +1005,58 @@ static HS_RESULT HS_System_Update(HS_SYSTEM* sys) {
 	 * The objects themselves live until System_Release: the plugin
 	 * holds raw pointers across natural end / stop / release, and a
 	 * freed handle is a crash, not an error code. Channels are pooled
-	 * and reused by PlaySound, so a long session does not grow. */
-	std::lock_guard<std::recursive_mutex> lk(sys->mutex);
-	for (HS_DSP* d : sys->dsps) {
-		if (d->released && !d->in_graph && d->custom && d->desc.release) {
+	 * and reused by PlaySound, so a long session does not grow.
+	 *
+	 * The heavy part runs OUTSIDE the graph mutex. It used to join
+	 * decode threads and call DSP release callbacks while holding
+	 * it, so a stalled radio read (up to its 10 s deadline) froze
+	 * the audio callback for that long - silence, then a shutdown
+	 * waiting on the same callback. Candidates are marked under
+	 * the mutex (render already skips released DSPs, and a sound
+	 * collected here has no live channel), freed unlocked, and
+	 * only the decoder/pcm teardown re-locks, because render
+	 * reads pcm under the mutex. */
+	std::vector<HS_DSP*> dsp_reap;
+	std::vector<HS_SOUND*> snd_reap;
+	{
+		std::lock_guard<std::recursive_mutex> lk(sys->mutex);
+		for (HS_DSP* d : sys->dsps) {
+			if (d->released && !d->in_graph && !d->reaping &&
+					((d->custom && d->desc.release) || d->fx)) {
+				d->reaping = true;
+				dsp_reap.push_back(d);
+			}
+		}
+		for (HS_SOUND* s : sys->sounds) {
+			if (!s->released || s->reaping) continue;
+			bool in_use = false;
+			for (HS_CHANNEL* ch : sys->channels)
+				if (ch->sound == s && !ch->stopped.load() &&
+						!ch->ended)
+					in_use = true;
+			if (!in_use && (s->decoder || !s->pcm.empty())) {
+				s->reaping = true;
+				snd_reap.push_back(s);
+			}
+		}
+	}
+	for (HS_DSP* d : dsp_reap) {
+		if (d->custom && d->desc.release) {
 			d->desc.release(&d->state);
 			d->desc.release = nullptr;
 			d->state.userdata = nullptr;
 		}
-		if (d->released && !d->in_graph && d->fx) d->fx.reset();
+		if (d->fx) d->fx.reset();
+		d->reaping = false;
 	}
-	for (HS_SOUND* s : sys->sounds) {
-		bool in_use = false;
-		for (HS_CHANNEL* ch : sys->channels)
-			if (ch->sound == s && !ch->stopped.load() && !ch->ended)
-				in_use = true;
-		if (s->released && !in_use && (s->decoder || !s->pcm.empty())) {
-			s->decode_stop.store(true);
-			s->decode_cv.notify_all();
-			if (s->decode_thread.joinable()) s->decode_thread.join();
-			s->decoder.reset();
-			s->pcm.clear();
-			s->pcm.shrink_to_fit();
-		}
+	for (HS_SOUND* s : snd_reap) {
+		hscore::abort_decode(s);
+		if (s->decode_thread.joinable()) s->decode_thread.join();
+		std::lock_guard<std::recursive_mutex> lk(sys->mutex);
+		s->decoder.reset();
+		s->pcm.clear();
+		s->pcm.shrink_to_fit();
+		s->reaping = false;
 	}
 	return HS_OK;
 }
@@ -1233,6 +1332,7 @@ static HS_RESULT create_sound_impl(HS_SYSTEM* sys, const char* name,
 			: (size_t)s->rate * s->channels * 2;
 		s->ring_frames = bytes / (2u * (size_t)s->channels);
 		s->ring.assign(s->ring_frames * (size_t)s->channels, 0);
+		s->push_tmp.assign((s->ring_frames / 4) * (size_t)s->channels, 0);
 		s->length_frames = (int64_t)s->ring_frames;
 		s->is_stream = stream;
 	} else {
@@ -1242,6 +1342,7 @@ static HS_RESULT create_sound_impl(HS_SYSTEM* sys, const char* name,
 		} else if (s->ex.fileuseropen) {
 			auto* cb = new CallbackSource(s->ex);
 			if (!cb->open(name)) { delete cb; delete s; return HS_ERR_FILE_NOTFOUND; }
+			s->file_handle = cb->handle;
 			src.reset(cb);
 		} else {
 			src.reset(new hsdec::FileSource(name ? name : ""));
@@ -1377,6 +1478,7 @@ static HS_RESULT HS_System_PlaySound(HS_SYSTEM* sys, HS_SOUND* sound,
 	} else {
 		ch = new HS_CHANNEL();
 		ch->system = sys;
+		ch->buf.assign((size_t)sys->block * 2, 0.0f);
 		sys->channels.push_back(ch);
 	}
 	ch->sound = sound;
@@ -1615,6 +1717,7 @@ static HS_RESULT HS_System_CreateChannelGroup(HS_SYSTEM* sys,
 	std::lock_guard<std::recursive_mutex> lk(sys->mutex);
 	HS_CHANNELGROUP* g = new HS_CHANNELGROUP();
 	g->system = sys;
+	g->buf.assign((size_t)sys->block * 2, 0.0f);
 	g->name = name ? name : "";
 	g->parent = sys->master;
 	if (sys->master) sys->master->children.push_back(g);
@@ -1709,14 +1812,21 @@ static HS_RESULT HS_ChannelGroup_GetNumDSPs(HS_CHANNELGROUP* g, int* num) {
 static HS_RESULT HS_System_CreateDSP(HS_SYSTEM* sys,
 		HS_DSP_DESCRIPTION* desc, HS_DSP** out) {
 	if (!sys || !desc || !out) return HS_ERR_INVALID_PARAM;
-	std::lock_guard<std::recursive_mutex> lk(sys->mutex);
+	/* Create callback and scratch sizing run before publishing,
+	 * outside the graph mutex: a spatialiser create builds Steam
+	 * Audio effects and must not stall the audio callback. */
 	HS_DSP* d = new HS_DSP();
 	d->system = sys;
 	d->custom = true;
 	d->desc = *desc;
 	d->state.dsp = d;
 	d->state.cooldown = desc->defaultcooldown;
+	int inch = desc->inchannels ? desc->inchannels : 2;
+	int outch = desc->outchannels ? desc->outchannels : inch;
+	d->scratch_in.assign((size_t)sys->block * inch, 0.0f);
+	d->scratch_out.assign((size_t)sys->block * outch, 0.0f);
 	if (desc->create) desc->create(&d->state);
+	std::lock_guard<std::recursive_mutex> lk(sys->mutex);
 	sys->dsps.push_back(d);
 	*out = d;
 	return HS_OK;
@@ -1725,7 +1835,6 @@ static HS_RESULT HS_System_CreateDSPByType(HS_SYSTEM* sys, HS_DSP_TYPE type,
 		HS_DSP** out) {
 	if (!sys || !out || type == HS_DSP_TYPE_UNKNOWN)
 		return HS_ERR_INVALID_PARAM;
-	std::lock_guard<std::recursive_mutex> lk(sys->mutex);
 	HS_DSP* d = new HS_DSP();
 	d->system = sys;
 	d->type = type;
@@ -1757,6 +1866,7 @@ static HS_RESULT HS_System_CreateDSPByType(HS_SYSTEM* sys, HS_DSP_TYPE type,
 	}
 	d->fx = hsfx::Fx::create(ft, sys->rate);
 	if (!d->fx) { delete d; return HS_ERR_INVALID_PARAM; }
+	std::lock_guard<std::recursive_mutex> lk(sys->mutex);
 	sys->dsps.push_back(d);
 	*out = d;
 	return HS_OK;
@@ -1776,7 +1886,11 @@ static HS_RESULT HS_DSP_SetUserData(HS_DSP* d, void* userdata) {
 static HS_RESULT HS_DSP_SetChannelFormat(HS_DSP* d, int /*mask*/,
 		int numchannels, int /*mode*/) {
 	if (!d) return HS_ERR_INVALID_PARAM;
+	std::lock_guard<std::recursive_mutex> lk(d->system->mutex);
 	d->desc.inchannels = numchannels;
+	int inch = numchannels ? numchannels : 2;
+	if ((int)d->scratch_in.size() < d->system->block * inch)
+		d->scratch_in.assign((size_t)d->system->block * inch, 0.0f);
 	return HS_OK;
 }
 static HS_RESULT HS_DSP_SetParameterFloat(HS_DSP* d, int index, float value) {

@@ -1742,21 +1742,50 @@ static void tga_sim_stop() {
 }
 
 /* A PROCESS THAT EXITS WITH THE ENGINE STILL UP. A game may call exit()
-without tga_engine_shutdown, and a joinable std::thread destroyed by the
-static destructors calls std::terminate - a crash on every such exit. By then
-(ExitProcess, DLL detach) Windows has already ended the thread, and joining
-under the loader lock is a deadlock hazard, so the guard detaches instead.
-THIS COVERS PROCESS EXIT ONLY. A FreeLibrary of the plugin with the engine
-still up is not covered: the thread would still be running code that is
-being unmapped. NVGT never unloads a plugin before exit, and
-tga_engine_shutdown joins the thread properly. */
+without tga_engine_shutdown. The workers must be STOPPED AND JOINED here,
+not detached: measured 2026-12-21, detaching left the worker waiting on
+g_tga_isci_cv while the static destructors destroyed that condition
+variable, and pthread_cond_destroy then blocked forever - the process
+never exited (scene built + one tga_update was enough; the robot's
+850 s shutdown hang). The HRTF profile worker had the same class of bug
+the other way: still joinable at exit, its destructor called
+std::terminate (measured abort after a SOFA profile load).
+Order matters: reflection thread first (it holds the gate the worker's
+source jobs take), then the worker (queued jobs run out: scene builds
+and releases are bounded), then the HRTF loader (pending request
+dropped, current load finishes). All three objects and their mutexes
+are declared before this guard, so they are destroyed after it.
+THIS COVERS PROCESS EXIT ONLY. A FreeLibrary of the plugin with the
+engine still up is not covered: joining under the loader lock can
+deadlock against a worker needing that lock to leave, and detaching
+would leave it running code that is being unmapped. NVGT never unloads
+a plugin before exit, and tga_engine_shutdown joins everything
+properly; that shutdown is the contract for unloading. */
 struct tga_sim_exit_guard {
 	~tga_sim_exit_guard() {
+		const std::thread::id self = std::this_thread::get_id();
 		if (g_tga_sim_thread.joinable()) {
 			g_tga_sim_quit.store(true, std::memory_order_release);
-			g_tga_sim_thread.detach();
+			tga_sim_wake();
+			if (g_tga_sim_thread.get_id() == self)
+				g_tga_sim_thread.detach();
+			else
+				g_tga_sim_thread.join();
 		}
-		if (g_tga_isci.joinable()) g_tga_isci.detach();
+		if (g_tga_isci.joinable() && g_tga_isci.get_id() == self)
+			g_tga_isci.detach();
+		else
+			tga_isci_bitir();
+		if (g_tga_hrtf_worker.joinable()) {
+			{
+				std::lock_guard<std::mutex> lk(g_tga_hrtf_mu);
+				g_tga_hrtf_has_pending = false;
+			}
+			if (g_tga_hrtf_worker.get_id() == self)
+				g_tga_hrtf_worker.detach();
+			else
+				g_tga_hrtf_worker.join();
+		}
 	}
 };
 static tga_sim_exit_guard g_tga_sim_exit_guard;

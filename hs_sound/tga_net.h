@@ -281,6 +281,18 @@ static HS_RESULT HS_CALL tga_net_open(const char* name,
 	return HS_OK;
 }
 
+/* Wake a read blocked waiting for station bytes so the decode
+ * thread can be joined at shutdown instead of waiting out the
+ * 10 s read deadline. Frees nothing: close still tears the
+ * transport down afterwards. */
+static void HS_CALL tga_net_abort(void* handle, void*) {
+	tga_net_control* c = (tga_net_control*)handle;
+	if (!c) return;
+	tga_net_stream* s = c->s.get();
+	s->abort.store(true, std::memory_order_relaxed);
+	s->cv.notify_all();
+}
+
 static HS_RESULT HS_CALL tga_net_close(void* handle, void*) {
 	tga_net_control* c = (tga_net_control*)handle;
 	if (!c) return HS_OK;
@@ -367,6 +379,7 @@ static HS_SOUND* tga_net_create_stream(HS_SYSTEM* system,
 	ex.fileuserclose = &tga_net_close;
 	ex.fileuserread = &tga_net_read;
 	ex.fileuserseek = &tga_net_seek;
+	ex.fileuserabort = &tga_net_abort;
 	ex.fileuserdata = c;
 	HS_SOUND* snd = nullptr;
 	if (HS_System_CreateStream(system, url.c_str(),
