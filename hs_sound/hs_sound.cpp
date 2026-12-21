@@ -41,7 +41,7 @@ static asIScriptEngine* g_tga_as_engine = nullptr;
 #include "tga_ses_sohbeti.h"
 #include "tga_uyum.h"
 
-static std::string tga_version() { return "HS Sound 0.3"; }
+static std::string tga_version() { return "HS Sound 0.4"; }
 
 
 plugin_main(nvgt_plugin_shared* shared) {
@@ -78,6 +78,8 @@ plugin_main(nvgt_plugin_shared* shared) {
 	e->RegisterGlobalFunction("void hs_engine_shutdown()", asFUNCTION(tga_engine_shutdown), asCALL_CDECL);
 	e->RegisterGlobalFunction("void hs_update()", asFUNCTION(tga_update), asCALL_CDECL);
 	e->RegisterGlobalFunction("bool hs_set_hrtf_sofa(const string&in, double)", asFUNCTION(tga_set_hrtf_sofa), asCALL_CDECL);
+	e->RegisterGlobalFunction("void hs_set_hrtf_presence(double, double)", asFUNCTION(tga_set_hrtf_presence), asCALL_CDECL);
+	e->RegisterGlobalFunction("double hs_get_hrtf_presence_db()", asFUNCTION(tga_get_hrtf_presence_db), asCALL_CDECL);
 	e->RegisterGlobalFunction("int hs_hrtf_status()", asFUNCTION(tga_hrtf_status), asCALL_CDECL);
 	e->RegisterGlobalFunction("string hs_hrtf_current()", asFUNCTION(tga_hrtf_current), asCALL_CDECL);
 	e->RegisterGlobalFunction("bool tga_engine_init()", asFUNCTION(tga_engine_init), asCALL_CDECL);
@@ -114,6 +116,9 @@ plugin_main(nvgt_plugin_shared* shared) {
 	/* HRTF profiles: empty path = built-in default. Load is async;
 	 * tga_hrtf_status: 0 applied, 1 loading, 2 failed (old kept). */
 	e->RegisterGlobalFunction("bool tga_set_hrtf_sofa(const string&in, double)", asFUNCTION(tga_set_hrtf_sofa), asCALL_CDECL);
+	e->RegisterGlobalFunction("void tga_set_hrtf_presence(double, double)", asFUNCTION(tga_set_hrtf_presence), asCALL_CDECL);
+	e->RegisterGlobalFunction("double tga_get_hrtf_presence_db()", asFUNCTION(tga_get_hrtf_presence_db), asCALL_CDECL);
+	e->RegisterGlobalFunction("double tga_get_hrtf_presence_makeup_db()", asFUNCTION(tga_get_hrtf_presence_makeup_db), asCALL_CDECL);
 	e->RegisterGlobalFunction("int tga_hrtf_status()", asFUNCTION(tga_hrtf_status), asCALL_CDECL);
 	e->RegisterGlobalFunction("string tga_hrtf_current()", asFUNCTION(tga_hrtf_current), asCALL_CDECL);
 	/* The Steam Audio scene, see tga_scene.h. tga_scene_generation is the

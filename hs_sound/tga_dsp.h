@@ -442,6 +442,29 @@ struct tga_biquad {
 		a2 = (1.0f - alpha) * inv;
 	}
 
+	/* RBJ high shelf, same DF-I state as the lowpass above, so its
+	 * coefficients can move between blocks (profile presence and the
+	 * HF-weighted ILD below) without a state transient. Unity gain
+	 * at DC, gain_db at the top; fc is where the shelf turns. */
+	void kur_ust_raf(float gain_db, float fc, float q, float sr) {
+		if (!(sr > 0.0f) || !(q > 0.0f)) return;
+		const float en_cok = sr * g_tga_nyq_clamp;
+		if (fc > en_cok) fc = en_cok;
+		if (fc < 10.0f) fc = 10.0f;
+		const float A = powf(10.0f, gain_db / 40.0f);
+		const float w0 = 6.283185307179586f * fc / sr;
+		const float cw = cosf(w0);
+		const float alpha = sinf(w0) / (2.0f * q);
+		const float sq = 2.0f * sqrtf(A) * alpha;
+		const float a0 = (A + 1.0f) - (A - 1.0f) * cw + sq;
+		const float inv = 1.0f / a0;
+		b0 = A * ((A + 1.0f) + (A - 1.0f) * cw + sq) * inv;
+		b1 = -2.0f * A * ((A - 1.0f) + (A + 1.0f) * cw) * inv;
+		b2 = A * ((A + 1.0f) + (A - 1.0f) * cw - sq) * inv;
+		a1 = 2.0f * ((A - 1.0f) - (A + 1.0f) * cw) * inv;
+		a2 = ((A + 1.0f) - (A - 1.0f) * cw - sq) * inv;
+	}
+
 	inline float isle(float x) {
 		const float y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
 		x2 = x1; x1 = x;
@@ -702,6 +725,40 @@ static double tga_get_ild_boost_db() {
 	return (double)g_tga_ild_boost_db.load(std::memory_order_relaxed);
 }
 
+/* PER-PROFILE PRESENCE (Jardel 2026-12-21, sharper/clearer in every
+ * profile): measured offline with the same pink noise in front at
+ * 3 tiles, the 21 HRTF sets span spectral centroids from 1668 Hz
+ * (profile 4) to 7058 Hz (profile 16) - some heads sound muffled,
+ * 15/16/17 sound harsh, at the same renormalised volume. The game
+ * hands this stage a high-shelf trim per profile (3.5 kHz,
+ * Q 0.707), fitted as 4*log2(4300/centroid) dB and capped by the
+ * table itself (+5.5 dB dullest, -2.9 dB brightest), plus a makeup
+ * gain that holds the pink-noise RMS of that profile exactly where
+ * it was, so clarity moves and volume does not. Both scale with
+ * the near-field blend: a dry centred sound never passes the HRTF
+ * and is never shelved. 0/0 is the raw profile, sample for sample
+ * apart from the ILD shelf below. Clamped here so a bad caller
+ * cannot blast or bury the top end. */
+static std::atomic<float> g_tga_hrtf_presence_db{0.0f};
+static std::atomic<float> g_tga_hrtf_presence_makeup_db{0.0f};
+static void tga_set_hrtf_presence(double shelf_db, double makeup_db) {
+	float v = (float)shelf_db;
+	if (!(v >= -12.0f)) v = -12.0f;
+	if (v > 12.0f) v = 12.0f;
+	g_tga_hrtf_presence_db.store(v, std::memory_order_relaxed);
+	float m = (float)makeup_db;
+	if (!(m >= -12.0f)) m = -12.0f;
+	if (m > 12.0f) m = 12.0f;
+	g_tga_hrtf_presence_makeup_db.store(m, std::memory_order_relaxed);
+}
+static double tga_get_hrtf_presence_db() {
+	return (double)g_tga_hrtf_presence_db.load(std::memory_order_relaxed);
+}
+static double tga_get_hrtf_presence_makeup_db() {
+	return (double)g_tga_hrtf_presence_makeup_db.load(
+		std::memory_order_relaxed);
+}
+
 /* INSTANT function of position: no smoothing, no threshold.
  *
  * That is the whole difference from the engine this replaced. king smoothed
@@ -947,6 +1004,14 @@ struct tga_dsp_state {
 	float steam_g[3] = {1.0f, 1.0f, 1.0f};
 	/* ILD reinforcement ear gains, smoothed per sample. */
 	float ild_gl = 1.0f, ild_gr = 1.0f;
+	/* Presence/HF-ILD shelf: one DF-I biquad per ear, the shelf
+	 * gain currently applied to each (gliding per block toward its
+	 * target), the makeup gain smoothed per sample, and whether
+	 * the stage is in the path at all (false = bit-identical). */
+	tga_biquad pres_l, pres_r;
+	float pres_db_l = 0.0f, pres_db_r = 0.0f;
+	float pres_makeup = 1.0f;
+	bool pres_acik = false;
 	bool steam_acik = false;
 	bool steam_gecerli = false;
 	unsigned int bloklar = 0;
@@ -1394,18 +1459,33 @@ static HS_RESULT tga_dsp_stereo_isle(tga_dsp_state* st, const float* inbuffer,
 static HS_RESULT tga_dsp_mono_isle(tga_dsp_state* st, const float* inbuffer,
 	float* outbuffer, unsigned int length, int inchannels);
 
-/* Ear gains after the mono/stereo chain, one place for both.
- * Direction is the same unit vector the chains hand Steam
- * Audio (pan included); dx is sin(azimuth) for a unit vector
- * in listener space. Unpositioned sounds and boost 0 are
- * untouched, sample for sample. */
+/* Ear gains and the presence shelf after the mono/stereo chain,
+ * one place for both. Direction is the same unit vector the
+ * chains hand Steam Audio (pan included); dx is sin(azimuth) for
+ * a unit vector in listener space. Unpositioned sounds are
+ * untouched, sample for sample.
+ *
+ * ILD, HF-WEIGHTED (2026-12-21): the reinforcement used to be a
+ * flat broadband ear gain, but a real head shadow is a treble
+ * effect - lows wrap around the head. Two thirds of the boost
+ * stays broadband and the rest moves into the 3.5 kHz shelf, one
+ * third of the boost up on the near ear and down on the far ear,
+ * so at the default 6 dB the side image keeps 4 dB of broadband
+ * ILD and gains 8 dB of treble ILD (was 6 everywhere): lateral
+ * cues get sharper where the ear localises them and the low end
+ * stops leaning. Front, back and centre are unchanged by this
+ * half; the profile presence trim rides the same shelf. */
 static void tga_ild_apply(tga_dsp_state* st, float* outbuffer,
 	unsigned int length) {
-	const float boost = g_tga_ild_boost_db.load(
-		std::memory_order_relaxed);
-	if (!st || !st->space || !(boost > 0.0f)) return;
+	if (!st || !st->space) return;
 	if (!st->space->positioned.load(std::memory_order_relaxed))
 		return;
+	const float boost = g_tga_ild_boost_db.load(
+		std::memory_order_relaxed);
+	const float presence = g_tga_hrtf_presence_db.load(
+		std::memory_order_relaxed);
+	const float makeup_db = g_tga_hrtf_presence_makeup_db.load(
+		std::memory_order_relaxed);
 	const float sx = st->space->x.load(std::memory_order_relaxed);
 	const float sy = st->space->y.load(std::memory_order_relaxed);
 	const float sz = st->space->z.load(std::memory_order_relaxed);
@@ -1415,17 +1495,62 @@ static void tga_ild_apply(tga_dsp_state* st, float* outbuffer,
 		dx, dy, dz);
 	const float blend = tga_blend_for(sx, sy, sz,
 		st->space->pan_step.load(std::memory_order_relaxed));
-	const float half_db = boost * 0.5f * dx * blend;
+	/* Broadband half: two thirds of the boost, as before split
+	 * half up / half down between the ears. */
+	const float half_db = boost * (1.0f / 3.0f) * dx * blend;
 	const float target_r = powf(10.0f, half_db / 20.0f);
 	const float target_l = powf(10.0f, -half_db / 20.0f);
-	/* ~5 ms smoothing at 48 kHz, per sample: a source
-	 * crossing the centreline glides, never steps. */
+	/* Shelf targets: profile presence plus the HF third of the
+	 * ILD, near ear up, far ear down, all scaled by the blend so
+	 * a dry near sound is not shelved. */
+	const float shelf_ild = boost * (1.0f / 3.0f) * dx;
+	const float want_l = (presence - shelf_ild) * blend;
+	const float want_r = (presence + shelf_ild) * blend;
+	const float want_makeup = powf(10.0f,
+		makeup_db * blend / 20.0f);
+	/* Glide the shelf gains per block (a profile swap or a source
+	 * crossing the centreline moves them smoothly; DF-I state
+	 * survives coefficient changes) and rebuild coefficients only
+	 * when they really moved. */
+	st->pres_db_l += (want_l - st->pres_db_l) * 0.25f;
+	st->pres_db_r += (want_r - st->pres_db_r) * 0.25f;
+	if (fabsf(want_l - st->pres_db_l) < 0.02f) st->pres_db_l = want_l;
+	if (fabsf(want_r - st->pres_db_r) < 0.02f) st->pres_db_r = want_r;
+	const bool shelf_on = fabsf(st->pres_db_l) > 0.01f
+		|| fabsf(st->pres_db_r) > 0.01f;
+	if (shelf_on) {
+		const float sr = (float)tga_phonon_sample_rate();
+		if (!st->pres_acik) {
+			/* Seed from the signal, never zeroed: the shelf
+			 * has unity DC gain, so a constant history is
+			 * its steady state and the first sample does
+			 * not step. */
+			if (length > 0) {
+				st->pres_l.tohumla(outbuffer[0]);
+				st->pres_r.tohumla(outbuffer[1]);
+			}
+			st->pres_acik = true;
+		}
+		st->pres_l.kur_ust_raf(st->pres_db_l, 3500.0f, 0.7071f, sr);
+		st->pres_r.kur_ust_raf(st->pres_db_r, 3500.0f, 0.7071f, sr);
+	} else {
+		st->pres_acik = false;
+	}
+	/* ~5 ms smoothing at 48 kHz, per sample: a source crossing
+	 * the centreline glides, never steps. */
 	const float coef = 0.004f;
 	for (unsigned int i = 0; i < length; i++) {
 		st->ild_gl += (target_l - st->ild_gl) * coef;
 		st->ild_gr += (target_r - st->ild_gr) * coef;
-		outbuffer[i * 2 + 0] *= st->ild_gl;
-		outbuffer[i * 2 + 1] *= st->ild_gr;
+		st->pres_makeup += (want_makeup - st->pres_makeup) * coef;
+		float l = outbuffer[i * 2 + 0] * st->ild_gl;
+		float r = outbuffer[i * 2 + 1] * st->ild_gr;
+		if (shelf_on) {
+			l = st->pres_l.isle(l);
+			r = st->pres_r.isle(r);
+		}
+		outbuffer[i * 2 + 0] = l * st->pres_makeup;
+		outbuffer[i * 2 + 1] = r * st->pres_makeup;
 	}
 }
 

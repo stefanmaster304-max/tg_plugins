@@ -42,6 +42,7 @@
 
 #include "hs_decode.h"
 #include "hs_fx.h"
+#include "hs_voice_policy.h"
 /* Vendored decoder macros must not leak into the rest of the plugin. */
 #undef TRUE
 #undef FALSE
@@ -383,6 +384,15 @@ struct HS_CHANNEL {
 	double source_pos = 0.0; /* frames, for position reporting */
 	bool ended = false;
 	bool virtualised = false;
+	/* Voice policy (hs_voice_policy.h), wired in render_block:
+	 * priority class derived from the bus group ancestry at
+	 * ranking time, same-source rank among active voices, and
+	 * the 5 ms gain ramp across the real/virtual boundary so
+	 * crossing it never clicks or chops. */
+	int voice_priority = hsvoice::HS_PRIO_WORLD;
+	int same_source_rank = 0;
+	hsvoice::VoiceFade virt_fade;
+	bool virt_was_real = false;
 	/* Play order, for real-voice ranking tie-breaks: at equal score the
 	 * newest voice wins, so a fresh player/UI sound is never the one
 	 * virtualised by an older voice of the same loudness. */
@@ -669,8 +679,18 @@ static void render_channel(HS_SYSTEM* sys, HS_CHANNEL* ch, int frames,
 		unsigned long long block_clock, float parent_pitch) {
 	if ((int)ch->buf.size() < frames * 2) ch->buf.resize((size_t)frames * 2);
 	std::fill(ch->buf.begin(), ch->buf.begin() + (size_t)frames * 2, 0.0f);
+	/* A voice that just lost its real slot keeps rendering
+	 * while its policy fade ramps to zero (~5 ms); only then
+	 * does it take the silent path below. A voice that just
+	 * regained a slot ramps back up in the sample loop. */
+	if (!ch->virtualised) ch->virt_was_real = true;
+	ch->virt_fade.set_real(!ch->virtualised);
+	/* Born virtualised (cap already full at play): stays
+	 * silent, no fade-out blip of a voice never heard. */
+	const bool fading_out = ch->virtualised && ch->virt_was_real &&
+		!ch->virt_fade.settled();
 	const bool silent_voice = ch->paused.load() || ch->stopped.load() ||
-		ch->ended || ch->virtualised;
+		ch->ended || (ch->virtualised && !fading_out);
 	if (silent_voice) {
 		if (ch->virtualised && !ch->paused.load() &&
 				!ch->stopped.load() && !ch->ended && ch->sound) {
@@ -875,7 +895,8 @@ static void render_channel(HS_SYSTEM* sys, HS_CHANNEL* ch, int frames,
 		if (ch->volume_ramp)
 			ch->volume_smooth += (ch->volume_target - ch->volume_smooth) * vol_coef;
 		else ch->volume_smooth = ch->volume_target;
-		float g = ch->volume_smooth * (ch->fades.empty() ? 1.0f : fade_gain(ch->fades, now));
+		float g = ch->volume_smooth * ch->virt_fade.step(sys->rate) *
+			(ch->fades.empty() ? 1.0f : fade_gain(ch->fades, now));
 		ch->buf[i * 2] = out0 * g;
 		ch->buf[i * 2 + 1] = out1 * g;
 		ch->rs.pos += step;
@@ -973,9 +994,55 @@ static void render_block(HS_SYSTEM* sys, float* out, int frames) {
 			for (HS_CHANNEL* ch : sys->channels)
 				if (!ch->paused.load() && !ch->stopped.load() && !ch->ended)
 					ranked.push_back(ch);
+			/* Voice policy (hs_voice_policy.h): priority
+			 * class from the bus group ancestry (ui/state
+			 * critical, voice/radio player, ambience/music
+			 * loops background, everything else neutral
+			 * world), +3 dB hysteresis for voices that are
+			 * real right now so borderline voices stop
+			 * swapping slots every block (heard as
+			 * chopping), and a 1/sqrt(n) soft cap on
+			 * simultaneous copies of the same source so
+			 * identical loops yield slots to different
+			 * sounds. Neutral world one-shots score exactly
+			 * as before (volume x 4). */
+			for (size_t i = 0; i < ranked.size(); i++) {
+				HS_CHANNEL* c = ranked[i];
+				int prio = hsvoice::HS_PRIO_WORLD;
+				for (HS_CHANNELGROUP* g = c->group; g;
+						g = g->parent) {
+					if (g->name == "ui" ||
+							g->name == "state") {
+						prio = hsvoice::HS_PRIO_CRITICAL;
+						break;
+					}
+					if (g->name == "voice" ||
+							g->name == "radio") {
+						prio = hsvoice::HS_PRIO_PLAYER;
+						break;
+					}
+					if ((g->name == "ambience" ||
+							g->name == "music") &&
+							(c->mode & HS_LOOP_NORMAL)) {
+						prio = hsvoice::HS_PRIO_BACKGROUND;
+						break;
+					}
+				}
+				c->voice_priority = prio;
+				int rank = 0;
+				for (size_t j = 0; j < i; j++)
+					if (ranked[j]->sound == c->sound &&
+							c->sound)
+						rank++;
+				c->same_source_rank = rank;
+			}
 			auto voice_score = [](HS_CHANNEL* c) {
-				float w = (c->mode & HS_LOOP_NORMAL) ? 1.0f : 4.0f;
-				return c->volume_target * w;
+				return hsvoice::voice_score(
+					c->volume_target,
+					(c->mode & HS_LOOP_NORMAL) != 0,
+					c->voice_priority,
+					!c->virtualised,
+					c->same_source_rank);
 			};
 			std::nth_element(ranked.begin(),
 				ranked.begin() + sys->software_channels, ranked.end(),
@@ -1939,6 +2006,11 @@ static HS_RESULT HS_System_PlaySound(HS_SYSTEM* sys, HS_SOUND* sound,
 		sys->channels.push_back(ch);
 	}
 	ch->sound = sound;
+	ch->voice_priority = hsvoice::HS_PRIO_WORLD;
+	ch->same_source_rank = 0;
+	ch->virt_fade.gain = 1.0f;
+	ch->virt_fade.target = 1.0f;
+	ch->virt_was_real = false;
 	ch->play_seq = sys->next_play_seq++;
 	ch->group = group ? group : sys->master;
 	ch->paused.store(paused != 0);
