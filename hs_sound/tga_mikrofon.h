@@ -9,7 +9,7 @@
  * deniyor (mainloop.nvgt:726) ama hicbir sey yakalanmiyordu.
  *
  * FMOD'un kayit yolu: donguye alinmis bir kullanici sesi yaratilir ve
- * FMOD_System_RecordStart ona yazar. Oyun get_data'yi her karede cagiriyor
+ * HS_System_RecordStart ona yazar. Oyun get_data'yi her karede cagiriyor
  * (netloop.nvgt:14), yani burada yapilacak sey "en son okudugum yerden
  * BURAYA kadar ne yazildi" sorusunu cevaplamak.
  *
@@ -61,8 +61,8 @@ struct tga_microphone {
 	float buffer_length = 0.1f;
 	float gain = 1.0f;
 
-	FMOD_SOUND* kayit = nullptr;
-	FMOD_CHANNEL* dinleme = nullptr;
+	HS_SOUND* kayit = nullptr;
+	HS_CHANNEL* dinleme = nullptr;
 	unsigned int son_poz = 0;      /* ornek cinsinden, kanal basina */
 	unsigned int tampon_ornek = 0; /* kanal basina ornek sayisi */
 	bool kaydediyor = false;
@@ -77,9 +77,9 @@ struct tga_microphone {
 	void kapat() {
 		if (olu()) { kayit = nullptr; dinleme = nullptr; kaydediyor = false; return; }
 		if (g_tga_system) {
-			if (kaydediyor) FMOD_System_RecordStop(g_tga_system, aktif_cihaz);
-			if (dinleme) { FMOD_Channel_Stop(dinleme); dinleme = nullptr; }
-			if (kayit) { FMOD_Sound_Release(kayit); kayit = nullptr; }
+			if (kaydediyor) HS_System_RecordStop(g_tga_system, aktif_cihaz);
+			if (dinleme) { HS_Channel_Stop(dinleme); dinleme = nullptr; }
+			if (kayit) { HS_Sound_Release(kayit); kayit = nullptr; }
 		}
 		kayit = nullptr;
 		dinleme = nullptr;
@@ -97,7 +97,7 @@ struct tga_microphone {
 		/* Cihaz yoksa baslatmak anlamsiz, ve FMOD'un hatasini beklemek yerine
 		burada reddetmek cagirana dogru cevabi veriyor. */
 		int cihaz_sayisi = 0;
-		if (FMOD_System_GetRecordNumDrivers(g_tga_system, &cihaz_sayisi, nullptr) != FMOD_OK
+		if (HS_System_GetRecordNumDrivers(g_tga_system, &cihaz_sayisi, nullptr) != HS_OK
 			|| cihaz_sayisi <= 0) return false;
 		aktif_cihaz = cihaz_coz(cihaz_sayisi);
 		if (aktif_cihaz < 0) return false;
@@ -111,19 +111,19 @@ struct tga_microphone {
 			? (double)buffer_length : TGA_MIK_TAMPON_SN;
 		if (sn > 300.0) sn = 300.0;
 		tampon_ornek = (unsigned int)((double)sample_rate * sn);
-		FMOD_CREATESOUNDEXINFO ex{};
+		HS_CREATESOUNDEXINFO ex{};
 		ex.cbsize = sizeof(ex);
 		ex.numchannels = channels;
 		ex.defaultfrequency = sample_rate;
-		ex.format = FMOD_SOUND_FORMAT_PCM16;
+		ex.format = HS_SOUND_FORMAT_PCM16;
 		ex.length = tampon_ornek * (unsigned int)channels * 2u;
-		FMOD_SOUND* s = nullptr;
-		if (FMOD_System_CreateSound(g_tga_system, nullptr,
-			FMOD_OPENUSER | FMOD_LOOP_NORMAL | FMOD_2D, &ex, &s) != FMOD_OK || !s) {
+		HS_SOUND* s = nullptr;
+		if (HS_System_CreateSound(g_tga_system, nullptr,
+			HS_OPENUSER | HS_LOOP_NORMAL | HS_2D, &ex, &s) != HS_OK || !s) {
 			return false;
 		}
-		if (FMOD_System_RecordStart(g_tga_system, aktif_cihaz, s, 1) != FMOD_OK) {
-			FMOD_Sound_Release(s);
+		if (HS_System_RecordStart(g_tga_system, aktif_cihaz, s, 1) != HS_OK) {
+			HS_Sound_Release(s);
 			return false;
 		}
 		kayit = s;
@@ -141,8 +141,8 @@ struct tga_microphone {
 
 	bool active() const {
 		if (!kaydediyor || olu() || !g_tga_system) return false;
-		FMOD_BOOL k = 0;
-		if (FMOD_System_IsRecording(g_tga_system, aktif_cihaz, &k) != FMOD_OK) return false;
+		HS_BOOL k = 0;
+		if (HS_System_IsRecording(g_tga_system, aktif_cihaz, &k) != HS_OK) return false;
 		return k != 0;
 	}
 	bool is_recording() const { return active(); }
@@ -153,7 +153,7 @@ struct tga_microphone {
 	std::string data() {
 		if (!active() || !kayit || !tampon_ornek) return std::string();
 		unsigned int poz = 0;
-		if (FMOD_System_GetRecordPosition(g_tga_system, aktif_cihaz, &poz) != FMOD_OK) return std::string();
+		if (HS_System_GetRecordPosition(g_tga_system, aktif_cihaz, &poz) != HS_OK) return std::string();
 		if (poz >= tampon_ornek) poz %= tampon_ornek;
 		unsigned int yeni = (poz >= son_poz) ? (poz - son_poz) : (tampon_ornek - son_poz + poz);
 		if (!yeni) return std::string();
@@ -161,13 +161,13 @@ struct tga_microphone {
 		void* p1 = nullptr;
 		void* p2 = nullptr;
 		unsigned int l1 = 0, l2 = 0;
-		if (FMOD_Sound_Lock(kayit, son_poz * bayt_ornek, yeni * bayt_ornek,
-			&p1, &p2, &l1, &l2) != FMOD_OK) return std::string();
+		if (HS_Sound_Lock(kayit, son_poz * bayt_ornek, yeni * bayt_ornek,
+			&p1, &p2, &l1, &l2) != HS_OK) return std::string();
 		std::string cikti;
 		cikti.reserve((size_t)l1 + (size_t)l2);
 		if (p1 && l1) cikti.append((const char*)p1, l1);
 		if (p2 && l2) cikti.append((const char*)p2, l2);
-		FMOD_Sound_Unlock(kayit, p1, p2, l1, l2);
+		HS_Sound_Unlock(kayit, p1, p2, l1, l2);
 		son_poz = (son_poz + yeni) % tampon_ornek;
 		if (gain != 1.0f && cikti.size() >= 2) {
 			short* o = (short*)&cikti[0];
@@ -191,24 +191,24 @@ struct tga_microphone {
 		if (!m) return play_back();
 		if (!start_gerekli()) return false;
 		stop_playback();
-		FMOD_CHANNELGROUP* g = m->grup_al();
-		if (FMOD_System_PlaySound(g_tga_system, kayit, g, 0, &dinleme) != FMOD_OK) {
+		HS_CHANNELGROUP* g = m->grup_al();
+		if (HS_System_PlaySound(g_tga_system, kayit, g, 0, &dinleme) != HS_OK) {
 			dinleme = nullptr;
 			return false;
 		}
 		tga_kanal_matris_sifirla(dinleme, kayit_kanal_sayisi());
-		FMOD_Channel_SetVolume(dinleme, volume);
+		HS_Channel_SetVolume(dinleme, volume);
 		return true;
 	}
 	bool play_back_bus(int bus) {
 		if (!start_gerekli()) return false;
 		stop_playback();
-		if (FMOD_System_PlaySound(g_tga_system, kayit, tga_bus_group(bus), 0, &dinleme) != FMOD_OK) {
+		if (HS_System_PlaySound(g_tga_system, kayit, tga_bus_group(bus), 0, &dinleme) != HS_OK) {
 			dinleme = nullptr;
 			return false;
 		}
 		tga_kanal_matris_sifirla(dinleme, kayit_kanal_sayisi());
-		FMOD_Channel_SetVolume(dinleme, volume);
+		HS_Channel_SetVolume(dinleme, volume);
 		return true;
 	}
 
@@ -219,14 +219,14 @@ struct tga_microphone {
 	int kayit_kanal_sayisi() const {
 		if (!kayit) return 1;
 		int ks = 0;
-		if (FMOD_Sound_GetFormat(kayit, nullptr, nullptr, &ks, nullptr) == FMOD_OK
+		if (HS_Sound_GetFormat(kayit, nullptr, nullptr, &ks, nullptr) == HS_OK
 			&& ks > 0)
 			return ks;
 		return 1;
 	}
 	void stop_playback() {
 		if (dinleme) {
-			FMOD_Channel_Stop(dinleme);
+			HS_Channel_Stop(dinleme);
 			dinleme = nullptr;
 		}
 	}
@@ -251,7 +251,7 @@ struct tga_microphone {
 	bool save(const std::string& yol) {
 		if (!active() || !kayit || !tampon_ornek || yol.empty()) return false;
 		unsigned int poz = 0;
-		if (FMOD_System_GetRecordPosition(g_tga_system, aktif_cihaz, &poz) != FMOD_OK) return false;
+		if (HS_System_GetRecordPosition(g_tga_system, aktif_cihaz, &poz) != HS_OK) return false;
 		if (poz >= tampon_ornek) poz %= tampon_ornek;
 		const unsigned int bayt_ornek = 2u * (unsigned int)channels;
 		void* p1 = nullptr;
@@ -259,21 +259,21 @@ struct tga_microphone {
 		unsigned int l1 = 0, l2 = 0;
 		/* Yazma konumundan basliyoruz: ilk parca eski kuyruk, ikinci parca
 		halkanin basi. FMOD'un Lock'u tam bunun icin iki isaretci veriyor. */
-		if (FMOD_Sound_Lock(kayit, poz * bayt_ornek,
-			(tampon_ornek - poz) * bayt_ornek, &p1, &p2, &l1, &l2) != FMOD_OK) return false;
+		if (HS_Sound_Lock(kayit, poz * bayt_ornek,
+			(tampon_ornek - poz) * bayt_ornek, &p1, &p2, &l1, &l2) != HS_OK) return false;
 		std::string veri;
 		veri.reserve((size_t)tampon_ornek * bayt_ornek);
 		if (p1 && l1) veri.append((const char*)p1, l1);
 		if (p2 && l2) veri.append((const char*)p2, l2);
-		FMOD_Sound_Unlock(kayit, p1, p2, l1, l2);
+		HS_Sound_Unlock(kayit, p1, p2, l1, l2);
 		if (poz > 0) {
 			void* q1 = nullptr;
 			void* q2 = nullptr;
 			unsigned int m1 = 0, m2 = 0;
-			if (FMOD_Sound_Lock(kayit, 0, poz * bayt_ornek, &q1, &q2, &m1, &m2) == FMOD_OK) {
+			if (HS_Sound_Lock(kayit, 0, poz * bayt_ornek, &q1, &q2, &m1, &m2) == HS_OK) {
 				if (q1 && m1) veri.append((const char*)q1, m1);
 				if (q2 && m2) veri.append((const char*)q2, m2);
-				FMOD_Sound_Unlock(kayit, q1, q2, m1, m2);
+				HS_Sound_Unlock(kayit, q1, q2, m1, m2);
 			}
 		}
 		if (veri.empty()) return false;
@@ -328,7 +328,7 @@ struct tga_microphone {
 		if (kaydediyor) return aktif_cihaz;
 		int n = 0;
 		if (!g_tga_system) return -1;
-		if (FMOD_System_GetRecordNumDrivers(g_tga_system, &n, nullptr) != FMOD_OK) return -1;
+		if (HS_System_GetRecordNumDrivers(g_tga_system, &n, nullptr) != HS_OK) return -1;
 		return cihaz_coz(n);
 	}
 	void set_device(int v) {
@@ -343,7 +343,7 @@ struct tga_microphone {
 	float get_volume() const { return volume; }
 	void set_volume(float v) {
 		volume = v;
-		if (dinleme) FMOD_Channel_SetVolume(dinleme, volume);
+		if (dinleme) HS_Channel_SetVolume(dinleme, volume);
 	}
 	int get_sample_rate() const { return sample_rate; }
 	void set_sample_rate(int v) {

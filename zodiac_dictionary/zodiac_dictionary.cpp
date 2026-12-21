@@ -7,7 +7,8 @@
 //   d[key] (inserts an empty value when the key is missing; on a const dictionary a missing key throws "key \"<key>\" not found"),
 //   bool exists(key), bool remove(key), array<string>@ keys() (insertion order), int length(), bool empty(), clear(), string serialize(),
 //   bool deserialize(text). zodiac_dictionary_value: opAssign and opHndlAssign from any value or another zodiac_dictionary_value,
-//   opConv/opCast to any type, int64 and double opConv.
+//   opConv/opCast to any type, int64 and double opConv. A get (or opConv/opCast) that finds no value, or one that does not read as the out
+//   type, leaves the out value at its default: 0, 0.0, false, an empty string, null, or a default-constructed object.
 // - Order: positions are 0-based in the order keys(), iteration and serialize() follow, which a new key joins at the back. bool move_by(key,
 //   int delta) moves key delta places (negative: towards the front) and returns false, changing nothing, when key is missing, delta is 0 or
 //   the move would pass either end; O(|delta|). bool move(key, int index) moves key so that it ends at index and returns false, changing
@@ -473,7 +474,8 @@ void reset() noexcept;
 // Stores a copy of the script value at ref; false after raising a script exception, leaving the value unchanged. Throws std::bad_alloc.
 bool assign(const void* ref,int type_id,const DictionaryCache& cache);
 bool assign(const DictionaryValue& other,const DictionaryCache& cache);
-// Writes the value to out as type_id with the conversions of the contract; false when it does not convert. Throws std::bad_alloc.
+// Writes the value to out as type_id with the conversions of the contract; false, writing nothing, when it does not convert (the script
+// entry points then write the default, see write_default). Throws std::bad_alloc.
 bool get(void* out,int type_id,const DictionaryCache& cache) const;
 void enum_references(asIScriptEngine* engine) noexcept;
 void release_references(asIScriptEngine* engine) noexcept;
@@ -523,6 +525,7 @@ bool set(const std::string& key,const void* ref,int type_id);
 void set(const std::string& key,std::int64_t value);
 void set(const std::string& key,double value);
 void put(const std::string& key,DictionaryValue& value);
+// Reads key's value into out as type_id; false when key is missing or its value does not read as type_id, out then holding the default.
 bool get(const std::string& key,void* out,int type_id) const;
 bool remove(const std::string& key) noexcept;
 void clear() noexcept;
@@ -784,6 +787,44 @@ value=is_double?static_cast<T>(number):static_cast<T>(integer);
 value=is_double?saturate<T>(number):static_cast<T>(integer);
 }
 std::memcpy(out,&value,sizeof value);
+}
+// Called only after a get wrote nothing (a missing key, or a value that does not read as type_id), so a read that succeeds pays nothing for
+// it. AngelScript hands an &out parameter (and ?&out) over as a temporary of the argument's type and copies it to the caller's variable after
+// the call; a primitive temporary is not initialised, so without this the caller would read whatever the stack held. Writes the clean default:
+// 0 for every integer type and enum (by its underlying type's size), 0.0 for float and double (all bits zero), false for bool, null for every
+// handle. An object out is left as it is: the engine default-constructed the temporary before the call (an empty string, an empty array or
+// dictionary, an empty zodiac_dictionary_value), so it already holds its default; a POD value type without a default constructor is the
+// exception, its temporary is not constructed, so its bytes are zeroed. Any other type id (void, or a non-enum type that is neither primitive
+// nor object) never reaches an &out parameter and has no size this function could know, so it is left untouched rather than written past.
+void write_default(void* out,int type_id,const DictionaryCache& cache) noexcept
+{
+if(type_id&asTYPEID_OBJHANDLE){
+store_pointer(out,nullptr);
+return;
+}
+if(type_id&asTYPEID_MASK_OBJECT){
+const asITypeInfo* type=cache.engine->GetTypeInfoById(type_id);
+if(!type||(type->GetFlags()&(asOBJ_VALUE|asOBJ_POD))!=(asOBJ_VALUE|asOBJ_POD))return;
+asEBehaviours kind;
+for(asUINT i=0,count=type->GetBehaviourCount();i<count;++i){
+const asIScriptFunction* function=type->GetBehaviourByIndex(i,&kind);
+if(kind==asBEHAVE_CONSTRUCT&&function&&function->GetParamCount()==0)return;
+}
+std::memset(out,0,type->GetSize());
+return;
+}
+if(type_id>asTYPEID_DOUBLE){
+const asITypeInfo* type=cache.engine->GetTypeInfoById(type_id);
+if(!type||!(type->GetFlags()&asOBJ_ENUM))return;
+type_id=type->GetUnderlyingTypeId();
+}
+switch(type_id){
+case asTYPEID_BOOL:case asTYPEID_INT8:case asTYPEID_UINT8:std::memset(out,0,1);return;
+case asTYPEID_INT16:case asTYPEID_UINT16:std::memset(out,0,2);return;
+case asTYPEID_INT32:case asTYPEID_UINT32:case asTYPEID_FLOAT:std::memset(out,0,4);return;
+case asTYPEID_INT64:case asTYPEID_UINT64:case asTYPEID_DOUBLE:std::memset(out,0,8);return;
+default:return;
+}
 }
 void raise_copy_failure(asIScriptEngine* engine,int type_id) noexcept
 {
@@ -1505,7 +1546,9 @@ put(key,fresh);
 bool Dictionary::get(const std::string& key,void* out,int type_id) const
 {
 const DictionaryValue* value=find(key);
-return value&&value->get(out,type_id,*cache_);
+if(value&&value->get(out,type_id,*cache_))return true;
+write_default(out,type_id,*cache_);
+return false;
 }
 
 bool Dictionary::remove(const std::string& key) noexcept
@@ -2895,7 +2938,7 @@ return *self;
 void DictionaryCache::value_read(void* out,int type_id,const DictionaryValue* self) noexcept
 {
 try{
-self->get(out,type_id,*this);
+if(!self->get(out,type_id,*this))write_default(out,type_id,*this);
 }
 catch(...){
 raise_current_exception();

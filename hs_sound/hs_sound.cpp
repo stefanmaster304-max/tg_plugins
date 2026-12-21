@@ -264,6 +264,7 @@ plugin_main(nvgt_plugin_shared* shared) {
 	esta curta porque nada estacionou" sao indistinguiveis de fora. */
 	e->RegisterGlobalFunction("uint tga_autopump_count()", asFUNCTION(tga_autopump_count), asCALL_CDECL);
 	e->RegisterGlobalFunction("bool tga_capture_start(const string &in, double)", asFUNCTION(tga_capture_start), asCALL_CDECL);
+	e->RegisterGlobalFunction("bool tga_capture_start_post(const string &in, double)", asFUNCTION(tga_capture_start_post), asCALL_CDECL);
 	e->RegisterGlobalFunction("bool tga_capture_stop()", asFUNCTION(tga_capture_stop), asCALL_CDECL);
 	e->RegisterGlobalFunction("bool tga_capture_running()", asFUNCTION(tga_capture_running), asCALL_CDECL);
 	e->RegisterGlobalFunction("double tga_capture_frames()", asFUNCTION(tga_capture_frames), asCALL_CDECL);
@@ -483,6 +484,8 @@ plugin_main(nvgt_plugin_shared* shared) {
 	e->RegisterObjectMethod("sound", "bool load(const string &in, king_virtual_pack@)", asFUNCTION(tga_oyun_load_vp), asCALL_CDECL_OBJFIRST);
 	e->RegisterObjectMethod("sound", "bool load(const string &in, king_pack@)", asFUNCTION(tga_oyun_load_kp), asCALL_CDECL_OBJFIRST);
 	e->RegisterObjectMethod("sound", "bool stream(const string &in)", asFUNCTION(tga_oyun_stream), asCALL_CDECL_OBJFIRST);
+	/* Internet radio: FMOD net stream from an http/https URL. */
+	e->RegisterObjectMethod("sound", "bool stream_url(const string &in)", asMETHOD(tga_sound, stream_url), asCALL_THISCALL);
 	e->RegisterObjectMethod("sound", "bool play_looped()", asFUNCTION(tga_oyun_play_looped), asCALL_CDECL_OBJFIRST);
 	/* king: play_wait -- cal ve bitene kadar BLOKLA (gerekcesi tga_sound.h). */
 	e->RegisterObjectMethod("sound", "bool play_wait()", asMETHOD(tga_sound, play_wait), asCALL_THISCALL);

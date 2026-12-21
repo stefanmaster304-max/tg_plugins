@@ -105,20 +105,20 @@ struct tga_push_akis {
 	}
 };
 
-static FMOD_RESULT F_CALL tga_push_read_cb(FMOD_SOUND* snd, void* data, unsigned int datalen) {
+static HS_RESULT HS_CALL tga_push_read_cb(HS_SOUND* snd, void* data, unsigned int datalen) {
 	void* ud = nullptr;
-	if (FMOD_Sound_GetUserData(snd, &ud) != FMOD_OK || !ud) {
+	if (HS_Sound_GetUserData(snd, &ud) != HS_OK || !ud) {
 		std::memset(data, 0, datalen);
-		return FMOD_OK;
+		return HS_OK;
 	}
 	((tga_push_akis*)ud)->oku_pcm((short*)data, datalen / 2);
-	return FMOD_OK;
+	return HS_OK;
 }
 
 /* Kullanici sesinde konum atlama diye bir sey yok: akis canli geliyor ve geri
 sarilamaz. FMOD geri cagriyi zorunlu tutuyor, o yuzden var ve OK donuyor. */
-static FMOD_RESULT F_CALL tga_push_setpos_cb(FMOD_SOUND*, int, unsigned int, FMOD_TIMEUNIT) {
-	return FMOD_OK;
+static HS_RESULT HS_CALL tga_push_setpos_cb(HS_SOUND*, int, unsigned int, HS_TIMEUNIT) {
+	return HS_OK;
 }
 
 static double tga_push_underruns() {

@@ -85,7 +85,7 @@ zodiac_dictionary d;d.set("k","text");d.set("k",5);int64 v;string s="kept";retur
 }
 void test_set_get()
 {
-check_eq("set/get every kind",set_get_all(),"true,42,1.5,true,şehir,7,7,8,true|false,5,false,,false,true|true,true,false,false,5,false,0,true,false");
+check_eq("set/get every kind",set_get_all(),"true,42,1.5,true,şehir,7,7,8,true|false,0,false,,false,true|true,true,false,false,5,false,0,true,false");
 check_eq("numbers convert",set_get_numbers(),"42,42,-2,true,44,-2.75,18446744073709551615,9007199254740993,1");
 check_eq("set replaces in place",set_replaces(),"true,5,false,0,1");
 }
@@ -1029,6 +1029,120 @@ void test_keys_in_place()
 check_eq("keys in place",keys_in_place(),"true,1001,1000,true");
 }
 
+// ---- a get that finds nothing to read leaves the out value at its default, whatever the stack held ----
+enum shade{shade_none,shade_dark,shade_light}
+class Other{int v;Other(){v=1;}}
+class Box{int64 i=5;double f=2.5;bool b=true;int8 small=7;shade s=shade_light;}
+// Leaves non-zero bit patterns in the stack slots the next call's &out temporaries are made in.
+int64 dirty_stack(int64 seed)
+{
+int64 a=seed*3,b=seed*5,c=seed*7,d=seed*11,e=seed*13,f=seed*17,g=seed*19,h=seed*23;
+double x=seed*1.5,y=seed*2.5,z=seed*3.5,w=seed*4.5;
+bool p=true,q=true,r=true;
+int8 s=int8(seed);uint16 t=uint16(seed);float u=float(seed)+0.5;
+return a+b+c+d+e+f+g+h+int64(x+y+z+w)+(p&&q&&r?1:0)+s+t+int64(u);
+}
+// Every target is pre-set to a non-default value and the stack dirtied before the get.
+string missing_defaults()
+{
+zodiac_dictionary d;d.set("i",42);d.set("s","text");Item it(9);d.set("obj",it);d.set("h",@it);
+Item keep(3);
+int64 i=5;double f=2.5;bool b=true;int n=5;int8 i8=7;uint16 u16=9;uint u32=11;uint64 u64=13;float fl=1.5;shade e=shade_light;string s="x";Item@ h=keep;Item o(4);
+dirty_stack(99);
+string r=d.get("nope",i)+":"+i+",";
+dirty_stack(98);
+r+=d.get("nope",f)+":"+f+",";
+dirty_stack(97);
+r+=d.get("nope",b)+":"+b+",";
+dirty_stack(96);
+r+=d.get("nope",n)+":"+n+",";
+dirty_stack(95);
+r+=d.get("nope",i8)+":"+i8+",";
+dirty_stack(94);
+r+=d.get("nope",u16)+":"+u16+",";
+dirty_stack(93);
+r+=d.get("nope",u32)+":"+u32+",";
+dirty_stack(92);
+r+=d.get("nope",u64)+":"+u64+",";
+dirty_stack(91);
+r+=d.get("nope",fl)+":"+fl+",";
+dirty_stack(90);
+r+=d.get("nope",e)+":"+int(e)+",";
+dirty_stack(89);
+r+=d.get("nope",s)+":"+s.length()+",";
+dirty_stack(88);
+r+=d.get("nope",@h)+":"+(h is null)+",";
+dirty_stack(87);
+r+=d.get("nope",o)+":"+o.v;
+return r;
+}
+string wrong_type_defaults()
+{
+zodiac_dictionary d;d.set("i",42);d.set("s","text");Item it(9);d.set("obj",it);d.set("h",@it);Other other;d.set("other",@other);
+Item keep(3);
+int64 i=5;double f=2.5;bool b=true;int n=5;shade e=shade_light;string s="x";Item@ h=keep;Item@ h2=keep;Item o(4);
+dirty_stack(99);
+string r=d.get("s",i)+":"+i+",";
+dirty_stack(98);
+r+=d.get("s",f)+":"+f+",";
+dirty_stack(97);
+r+=d.get("obj",b)+":"+b+",";
+dirty_stack(96);
+r+=d.get("h",n)+":"+n+",";
+dirty_stack(95);
+r+=d.get("s",e)+":"+int(e)+",";
+dirty_stack(94);
+r+=d.get("i",s)+":"+s.length()+",";
+dirty_stack(93);
+r+=d.get("i",@h)+":"+(h is null)+",";
+dirty_stack(92);
+r+=d.get("other",@h2)+":"+(h2 is null)+",";
+dirty_stack(91);
+r+=d.get("s",o)+":"+o.v;
+return r;
+}
+// Members and array elements are &out targets the engine copies a temporary into, as locals are.
+string target_defaults()
+{
+zodiac_dictionary d;d.set("s","text");
+Box x;array<int64> list={5,6};array<double> numbers={2.5};
+dirty_stack(99);
+d.get("nope",x.i);d.get("nope",x.f);d.get("s",x.b);d.get("nope",x.small);d.get("s",x.s);
+dirty_stack(98);
+d.get("nope",list[1]);d.get("s",numbers[0]);
+return x.i+","+x.f+","+x.b+","+x.small+","+int(x.s)+"|"+list[0]+","+list[1]+","+numbers[0];
+}
+// The proxy's opConv and opCast through ?&out, and key_after/key_before's string &out.
+string proxy_and_neighbour_defaults()
+{
+zodiac_dictionary d;d.set("i",42);d.set("s","text");
+dirty_stack(99);
+Item@ h=cast<Item>(d["i"]);
+dirty_stack(98);
+shade e=shade(d["s"]);
+string next="x",previous="y";
+dirty_stack(97);
+bool a=d.key_after("s",next);bool p=d.key_before("i",previous);
+return (h is null)+","+int(e)+"|"+a+":"+next.length()+","+p+":"+previous.length();
+}
+// Found keys still read their values, into targets that held something else.
+string found_values()
+{
+zodiac_dictionary d;d.set("i",42);d.set("f",-2.75);d.set("b",true);d.set("s","şehir");Item it(9);d.set("obj",it);d.set("h",@it);d.set("e",shade_dark);
+int64 i=5;double f=2.5;bool b=false;int n=5;shade e=shade_light;string s="x";Item@ h=null;Item o(4);
+dirty_stack(99);
+bool all=d.get("i",i)&&d.get("f",f)&&d.get("b",b)&&d.get("i",n)&&d.get("e",e)&&d.get("s",s)&&d.get("h",@h)&&d.get("obj",o);
+return all+","+i+","+f+","+b+","+n+","+int(e)+","+s+","+(h is it)+","+o.v;
+}
+void test_missing_defaults()
+{
+check_eq("missing key writes defaults",missing_defaults(),"false:0,false:0,false:false,false:0,false:0,false:0,false:0,false:0,false:0,false:0,false:0,false:true,false:0");
+check_eq("wrong type writes defaults",wrong_type_defaults(),"false:0,false:0,false:false,false:0,false:0,false:0,false:true,false:true,false:0");
+check_eq("members and elements get defaults",target_defaults(),"0,0,false,0,0|5,0,0");
+check_eq("proxy and neighbours get defaults",proxy_and_neighbour_defaults(),"true,0|false:0,false:0");
+check_eq("found keys read their values",found_values(),"true,42,-2.75,true,42,1,şehir,true,9");
+}
+
 void main()
 {
 test_style_c_names();
@@ -1041,6 +1155,7 @@ test_hostile_sort();
 test_set_sorted();
 test_clone();
 test_keys_in_place();
+test_missing_defaults();
 test_set_get();
 test_keys_order();
 test_move_by();

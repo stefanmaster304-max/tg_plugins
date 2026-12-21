@@ -350,7 +350,7 @@ static bool tga_oyun_seek(tga_sound* s, float ms) {
 }
 
 /* No longer a stub: the value reaches the spatialiser as a direction offset.
- * FMOD_Channel_SetPan is deliberately NOT called - see tga_pan_rotate. */
+ * HS_Channel_SetPan is deliberately NOT called - see tga_pan_rotate. */
 static void tga_oyun_sound_set_pan(tga_sound* s, float v) {
 	if (!s) return;
 	s->set_pan(v);

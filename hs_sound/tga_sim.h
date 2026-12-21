@@ -79,7 +79,8 @@
 
 #pragma once
 #include <phonon.h>
-#include <fmod.h>
+#define HS_CORE_WITH_SDL3
+#include "core/hs_core.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -138,7 +139,7 @@ struct tga_sim_entry {
 	std::shared_ptr<tga_space_snapshot> space;
 	/* The channel the spatialiser sits on. FMOD channel handles are checked
 	handles, so a dead one answers with an error rather than crashing. */
-	FMOD_CHANNEL* ch = nullptr;
+	HS_CHANNEL* ch = nullptr;
 	/* Valid while registered: a sound leaves the registry (stop, close,
 	engine shutdown) before it can be deleted. */
 	const tga_sound* ses = nullptr;
@@ -1114,7 +1115,7 @@ static void tga_dsim_hazirla(tga_space_snapshot* sp);
 has a live channel - still paused when play() is the caller. Costs a push,
 and in steam mode the one-ray prime of its direct values (tga_dsim_hazirla),
 so its first block is already occluded. */
-static void tga_sim_attach(const std::shared_ptr<tga_space_snapshot>& sp, FMOD_CHANNEL* ch, const tga_sound* ses) {
+static void tga_sim_attach(const std::shared_ptr<tga_space_snapshot>& sp, HS_CHANNEL* ch, const tga_sound* ses) {
 	if (!sp || sp->sim_reg >= 0) return;
 	sp->sim_reg = (int)g_tga_sim_reg.size();
 	tga_sim_entry e;
@@ -1227,10 +1228,10 @@ static void tga_sim_select(bool on) {
 		keeps its spatialiser until the script stops, replays or closes it,
 		and a paused one keeps its channel - neither may hold a slot a playing
 		sound could use. Their reflections ring out in the pool. */
-		FMOD_BOOL playing = 0, paused = 0;
+		HS_BOOL playing = 0, paused = 0;
 		if (!tga_sim_diegetik(e.space->bus.load(std::memory_order_relaxed))
-			|| !e.ch || FMOD_Channel_IsPlaying(e.ch, &playing) != FMOD_OK || !playing
-			|| FMOD_Channel_GetPaused(e.ch, &paused) != FMOD_OK || paused) {
+			|| !e.ch || HS_Channel_IsPlaying(e.ch, &playing) != HS_OK || !playing
+			|| HS_Channel_GetPaused(e.ch, &paused) != HS_OK || paused) {
 			e.d2 = INFINITY;
 			continue;
 		}
@@ -1717,7 +1718,7 @@ static void tga_sim_start() {
 	if (g_tga_reflections.load(std::memory_order_relaxed)) tga_sim_build();
 }
 
-/* Called before tga_scene_release_phonon, after FMOD_System_Close: nothing
+/* Called before tga_scene_release_phonon, after HS_System_Close: nothing
 simulates or mixes while everything goes. */
 static void tga_dsim_teardown();
 static std::atomic<tga_sim_kurulum*> g_tga_yk_hazir{nullptr};
@@ -2343,10 +2344,10 @@ static void tga_dsim_update(float k) {
 		const float x = sp->x.load(std::memory_order_relaxed);
 		const float y = sp->y.load(std::memory_order_relaxed);
 		const float z = sp->z.load(std::memory_order_relaxed);
-		FMOD_BOOL playing = 0, paused = 0;
+		HS_BOOL playing = 0, paused = 0;
 		bool ister = tga_sim_diegetik(sp->bus.load(std::memory_order_relaxed))
-			&& e.ch && FMOD_Channel_IsPlaying(e.ch, &playing) == FMOD_OK && playing
-			&& FMOD_Channel_GetPaused(e.ch, &paused) == FMOD_OK && !paused
+			&& e.ch && HS_Channel_IsPlaying(e.ch, &playing) == HS_OK && playing
+			&& HS_Channel_GetPaused(e.ch, &paused) == HS_OK && !paused
 			&& std::isfinite(x) && std::isfinite(y) && std::isfinite(z)
 			&& tga_attenuation_for(x, y, z, sp->volume_step.load(std::memory_order_relaxed)) > 0.0f;
 		e.d_ister = ister;

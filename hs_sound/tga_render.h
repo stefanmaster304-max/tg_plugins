@@ -19,13 +19,13 @@
 #include "tga_scene.h"
 #include "tga_sim.h"
 
-/* Held in a static so the pointer handed to FMOD_System_Init stays valid for
+/* Held in a static so the pointer handed to HS_System_Init stays valid for
 the duration of the call. */
 static std::string g_tga_render_path;
 
 static bool tga_engine_init_offline(const std::string& yol) {
 	g_tga_render_path = yol;
-	return tga_engine_init_ex(FMOD_OUTPUTTYPE_WAVWRITER_NRT, g_tga_render_path.c_str());
+	return tga_engine_init_ex(HS_OUTPUTTYPE_WAVWRITER_NRT, g_tga_render_path.c_str());
 }
 
 /* The per-frame hook the game calls. Separate from tga_render because
@@ -34,7 +34,7 @@ static void tga_update() {
 	tga_system_update();
 	tga_drain_pending(false);
 	tga_hrtf_housekeeping();
-	/* AKIS SAGLIGI YOKLAMASI KALDIRILDI. FMOD_Sound_GetOpenState'in starving
+	/* AKIS SAGLIGI YOKLAMASI KALDIRILDI. HS_Sound_GetOpenState'in starving
 	ve percentbuffered alanlari yerel dosya akislarinda KOR -- kirmaya
 	calisarak olculdu (40 akis, 1 ms tampon, 5.6 MB ogg, senkron besleme
 	kapali: 0 ve %100). Yani kare basina her canli akis icin bir FMOD cagrisi
@@ -88,7 +88,7 @@ static void tga_render_bloklar(int ms, bool sim) {
 		it. */
 		tga_bus_update();
 		tga_kaydirma_update();
-		FMOD_System_Update(g_tga_system);
+		HS_System_Update(g_tga_system);
 	}
 	/* Sounds whose fade has finished can now be released. */
 	tga_drain_pending(false);

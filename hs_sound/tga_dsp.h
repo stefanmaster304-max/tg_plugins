@@ -24,12 +24,13 @@
  *
  * STATE OWNERSHIP: FMOD's DSP create callback takes no user argument, so the
  * state cannot be handed to it. The state is therefore built in
- * tga_dsp_create and attached with FMOD_DSP_SetUserData; the callbacks read
- * it back with FMOD_DSP_GETUSERDATA. There is no create callback at all.
+ * tga_dsp_create and attached with HS_DSP_SetUserData; the callbacks read
+ * it back with HS_DSP_GETUSERDATA. There is no create callback at all.
  */
 
 #pragma once
-#include <fmod.h>
+#define HS_CORE_WITH_SDL3
+#include "core/hs_core.h"
 #include <string.h>
 #include <atomic>
 #include <chrono>
@@ -146,14 +147,14 @@ static std::atomic<unsigned int> g_tga_us_fmod{0};
 /* WHICH THREAD RUNS THE DSP RELEASE CALLBACK?
  *
  * This decides the design of the effect pool. If the callback always runs on
- * the thread that called FMOD_DSP_Release - the game thread, from the drain -
+ * the thread that called HS_DSP_Release - the game thread, from the drain -
  * then the pool is touched by one thread only and needs no synchronisation at
  * all. If FMOD can defer the release to the mixer thread, the pool must never
  * be written from the callback, because the audio thread must not wait on a
  * lock the game thread holds.
  *
  * Measured rather than assumed: the drain only releases a DSP after
- * FMOD_Channel_IsPlaying reports its channel finished, so the DSP is idle and
+ * HS_Channel_IsPlaying reports its channel finished, so the DSP is idle and
  * a synchronous release is plausible - but plausible is not measured, and the
  * three blockers the review found were all in this area. */
 static std::atomic<unsigned long long> g_tga_release_thread{0};
@@ -1132,7 +1133,7 @@ static inline void tga_refl_besle(tga_dsp_state* st, const float* inbuffer, int 
 	tga_sim_besle_leave();
 }
 
-static FMOD_RESULT F_CALL tga_dsp_release_cb(FMOD_DSP_STATE* dsp_state) {
+static HS_RESULT HS_CALL tga_dsp_release_cb(HS_DSP_STATE* dsp_state) {
 	{
 		const unsigned long long bu = tga_bu_iplik();
 		g_tga_release_thread.store(bu, std::memory_order_relaxed);
@@ -1142,14 +1143,14 @@ static FMOD_RESULT F_CALL tga_dsp_release_cb(FMOD_DSP_STATE* dsp_state) {
 	}
 	g_tga_dsp_released.fetch_add(1, std::memory_order_relaxed);
 	tga_dsp_state* st = nullptr;
-	if (FMOD_DSP_GETUSERDATA(dsp_state, (void**)&st) != FMOD_OK || !st) return FMOD_OK;
+	if (HS_DSP_GETUSERDATA(dsp_state, (void**)&st) != HS_OK || !st) return HS_OK;
 	if (st->mono_in.data) iplAudioBufferFree(g_tga_ipl, &st->mono_in);
 	if (st->direct_out.data) iplAudioBufferFree(g_tga_ipl, &st->direct_out);
 	if (st->stereo_out.data) iplAudioBufferFree(g_tga_ipl, &st->stereo_out);
 	if (st->direct) iplDirectEffectRelease(&st->direct);
 	if (st->binaural) iplBinauralEffectRelease(&st->binaural);
 	delete st;
-	return FMOD_OK;
+	return HS_OK;
 }
 
 /* ---- STEREO SOURCES: two channels end to end, straight into the HRTF ----
@@ -1183,7 +1184,7 @@ static FMOD_RESULT F_CALL tga_dsp_release_cb(FMOD_DSP_STATE* dsp_state) {
 the silent short circuit, so everything those guarantee holds here: st is
 valid, every buffer exists, outch is 2, the block fits the frame, and an
 out-of-range source never gets this far. */
-static FMOD_RESULT tga_dsp_stereo_isle(tga_dsp_state* st, const float* inbuffer,
+static HS_RESULT tga_dsp_stereo_isle(tga_dsp_state* st, const float* inbuffer,
 	float* outbuffer, unsigned int length, int inchannels) {
 	g_tga_stereo_blok.fetch_add(1, std::memory_order_relaxed);
 
@@ -1338,7 +1339,7 @@ static FMOD_RESULT tga_dsp_stereo_isle(tga_dsp_state* st, const float* inbuffer,
 			outbuffer[i * 2 + 0] = m * gl + zl[i] * d;
 			outbuffer[i * 2 + 1] = m * gr + zr[i] * d;
 		}
-		return FMOD_OK;
+		return HS_OK;
 	}
 
 	/* BINAURAL PATH: the 2-channel buffer straight in, same direction and
@@ -1357,20 +1358,20 @@ static FMOD_RESULT tga_dsp_stereo_isle(tga_dsp_state* st, const float* inbuffer,
 		outbuffer[i * 2 + 0] = st->stereo_out.data[0][i];
 		outbuffer[i * 2 + 1] = st->stereo_out.data[1][i];
 	}
-	return FMOD_OK;
+	return HS_OK;
 }
 
-static FMOD_RESULT tga_dsp_mono_isle(tga_dsp_state* st, const float* inbuffer,
+static HS_RESULT tga_dsp_mono_isle(tga_dsp_state* st, const float* inbuffer,
 	float* outbuffer, unsigned int length, int inchannels);
 
-static FMOD_RESULT F_CALL tga_dsp_read_cb(FMOD_DSP_STATE* dsp_state,
+static HS_RESULT HS_CALL tga_dsp_read_cb(HS_DSP_STATE* dsp_state,
 	float* inbuffer, float* outbuffer, unsigned int length,
 	int inchannels, int* outchannels) {
 
 	g_tga_read_calls.fetch_add(1, std::memory_order_relaxed);
 	g_tga_read_frames.fetch_add(length, std::memory_order_relaxed);
 	tga_dsp_state* st = nullptr;
-	FMOD_DSP_GETUSERDATA(dsp_state, (void**)&st);
+	HS_DSP_GETUSERDATA(dsp_state, (void**)&st);
 
 	const int outch = (outchannels && *outchannels > 0) ? *outchannels : 0;
 	/* mono_in.data is checked as well: iplAudioBufferAllocate can fail and its
@@ -1415,7 +1416,7 @@ static FMOD_RESULT F_CALL tga_dsp_read_cb(FMOD_DSP_STATE* dsp_state,
 				}
 			}
 		}
-		return FMOD_OK;
+		return HS_OK;
 	}
 
 	/* SILENT SHORT CIRCUIT.
@@ -1481,7 +1482,7 @@ static FMOD_RESULT F_CALL tga_dsp_read_cb(FMOD_DSP_STATE* dsp_state,
 				}
 				g_tga_skipped.fetch_add(1, std::memory_order_relaxed);
 				tga_refl_besle(st, inbuffer, inchannels, length, true);
-				return FMOD_OK;
+				return HS_OK;
 			}
 		} else {
 			st->sessiz_blok = 0;
@@ -1501,7 +1502,7 @@ static FMOD_RESULT F_CALL tga_dsp_read_cb(FMOD_DSP_STATE* dsp_state,
 
 /* The mono chain, moved out of tga_dsp_read_cb unchanged. Same guarantees as
 tga_dsp_stereo_isle. */
-static FMOD_RESULT tga_dsp_mono_isle(tga_dsp_state* st, const float* inbuffer,
+static HS_RESULT tga_dsp_mono_isle(tga_dsp_state* st, const float* inbuffer,
 	float* outbuffer, unsigned int length, int inchannels) {
 	/* Downmix to mono. */
 	const float inv = (inchannels > 0) ? (1.0f / (float)inchannels) : 1.0f;
@@ -1702,12 +1703,12 @@ static FMOD_RESULT tga_dsp_mono_isle(tga_dsp_state* st, const float* inbuffer,
 		const float gl = cosf(aci) * TGA_DUZ_KAZANC;
 		const float gr = sinf(aci) * TGA_DUZ_KAZANC;
 		const float* m = (zincir && zincir->data) ? zincir->data[0] : nullptr;
-		if (!m) return FMOD_OK;
+		if (!m) return HS_OK;
 		for (unsigned int i = 0; i < length; i++) {
 			outbuffer[i * 2 + 0] = m[i] * gl;
 			outbuffer[i * 2 + 1] = m[i] * gr;
 		}
-		return FMOD_OK;
+		return HS_OK;
 	}
 
 	IPLBinauralEffectParams bp{};
@@ -1736,7 +1737,7 @@ static FMOD_RESULT tga_dsp_mono_isle(tga_dsp_state* st, const float* inbuffer,
 		outbuffer[i * 2 + 0] = st->stereo_out.data[0][i];
 		outbuffer[i * 2 + 1] = st->stereo_out.data[1][i];
 	}
-	return FMOD_OK;
+	return HS_OK;
 }
 
 /* FMOD 2.04 entry point for the spatialiser. Body above kept verbatim -- it is
@@ -1744,10 +1745,10 @@ the measured HRTF/occlusion path and the DF-I filter that closed the crackle,
 so the migration deliberately changes nothing inside it. The `outch` the old
 signature received as an out-parameter is now an input only: under 2.04 the
 count comes from the descriptor (inchannels 2, outchannels 0), which is where
-FMOD_DSP_SetChannelFormat's job moved. */
-static FMOD_RESULT F_CALL tga_dsp_process_cb(FMOD_DSP_STATE* dsp_state,
-	unsigned int length, const FMOD_DSP_BUFFER* inbuffer,
-	const FMOD_DSP_BUFFER* outbuffer) {
+HS_DSP_SetChannelFormat's job moved. */
+static HS_RESULT HS_CALL tga_dsp_process_cb(HS_DSP_STATE* dsp_state,
+	unsigned int length, const HS_DSP_BUFFER* inbuffer,
+	const HS_DSP_BUFFER* outbuffer) {
 	int outch = outbuffer ? outbuffer->numchannels : 0;
 	return tga_dsp_read_cb(dsp_state,
 		inbuffer ? inbuffer->buffer : nullptr,
@@ -2189,8 +2190,8 @@ static bool tga_refl_dunya(unsigned int length) {
  *
  * Interface sounds stay off this group. A menu click is not in the world and
  * must not be filtered; STW keeps ui_mix clear for the same reason. */
-static FMOD_DSP* g_tga_world_dsp = nullptr;
-static FMOD_DSP_DESCRIPTION g_tga_ortam_desc{};
+static HS_DSP* g_tga_world_dsp = nullptr;
+static HS_DSP_DESCRIPTION g_tga_ortam_desc{};
 
 /* Two biquads, one per channel, and their state lives with the single DSP
 instance. No atomics and no per-block sharing: there is one filter, so the
@@ -2203,7 +2204,7 @@ struct tga_ortam_durum {
 };
 static tga_ortam_durum g_tga_ortam_durum;
 
-static FMOD_RESULT F_CALL tga_ortam_read_cb(FMOD_DSP_STATE* dsp_state,
+static HS_RESULT HS_CALL tga_ortam_read_cb(HS_DSP_STATE* dsp_state,
 	float* in, float* out, unsigned int length,
 	int inchannels, int* outchannels) {
 	/* REFLECTIONS KEEP THIS DSP ALIVE. FMOD stops calling a DSP once its
@@ -2221,7 +2222,7 @@ static FMOD_RESULT F_CALL tga_ortam_read_cb(FMOD_DSP_STATE* dsp_state,
 	static unsigned int s_nesil = 0;
 	if (s_nesil != g_tga_generation) { s_nesil = g_tga_generation; s_uzun = false; }
 	const int kanal = (in && inchannels > 0) ? inchannels : *outchannels;
-	if (!out || kanal <= 0) return FMOD_OK;
+	if (!out || kanal <= 0) return HS_OK;
 	*outchannels = kanal;
 	/* The reflections join the world mix here, before the filter. Nothing to
 	add leaves both paths below exactly as they were. */
@@ -2231,7 +2232,7 @@ static FMOD_RESULT F_CALL tga_ortam_read_cb(FMOD_DSP_STATE* dsp_state,
 	const bool uzun = yansima || g_tga_havuz_aktif.load(std::memory_order_relaxed) > 0;
 	if (dsp_state && uzun != s_uzun) {
 		s_uzun = uzun;
-		FMOD_DSP_SETCOOLDOWN(dsp_state, uzun ? FMOD_DSP_COOLDOWN_INFINITE : g_tga_ortam_desc.defaultcooldown);
+		HS_DSP_SETCOOLDOWN(dsp_state, uzun ? HS_DSP_COOLDOWN_INFINITE : g_tga_ortam_desc.defaultcooldown);
 	}
 	if (!in) {
 		for (unsigned int i = 0; i < length * (unsigned int)kanal; i++) out[i] = 0.0f;
@@ -2241,7 +2242,7 @@ static FMOD_RESULT F_CALL tga_ortam_read_cb(FMOD_DSP_STATE* dsp_state,
 				out[i * (unsigned int)kanal + 1] = wr[i];
 			}
 		}
-		return FMOD_OK;
+		return HS_OK;
 	}
 
 	tga_ortam_durum* st = &g_tga_ortam_durum;
@@ -2278,7 +2279,7 @@ static FMOD_RESULT F_CALL tga_ortam_read_cb(FMOD_DSP_STATE* dsp_state,
 				out[i * (unsigned int)kanal + 1] += wr[i];
 			}
 		}
-		return FMOD_OK;
+		return HS_OK;
 	}
 
 	const float q = g_tga_medium_q.load(std::memory_order_relaxed);
@@ -2302,15 +2303,15 @@ static FMOD_RESULT F_CALL tga_ortam_read_cb(FMOD_DSP_STATE* dsp_state,
 		}
 		for (int c = 2; c < kanal; c++) out[b + c] = in[b + c];
 	}
-	return FMOD_OK;
+	return HS_OK;
 }
 
 /* FMOD 2.04 entry point for the medium DSP. Body above kept verbatim; the
 channel count it used to report through *outchannels is now fixed by the
 descriptor (outchannels 0 = same as in). */
-static FMOD_RESULT F_CALL tga_ortam_process_cb(FMOD_DSP_STATE* dsp_state,
-	unsigned int length, const FMOD_DSP_BUFFER* inbuffer,
-	const FMOD_DSP_BUFFER* outbuffer) {
+static HS_RESULT HS_CALL tga_ortam_process_cb(HS_DSP_STATE* dsp_state,
+	unsigned int length, const HS_DSP_BUFFER* inbuffer,
+	const HS_DSP_BUFFER* outbuffer) {
 	int outch = outbuffer ? outbuffer->numchannels : 0;
 	return tga_ortam_read_cb(dsp_state,
 		inbuffer ? inbuffer->buffer : nullptr,
@@ -2390,7 +2391,7 @@ enum tga_bus_id {
 struct tga_bus {
 	const char* ad;
 	int ebeveyn;                 /* -1 means FMOD's master group */
-	FMOD_CHANNELGROUP* grup;
+	HS_CHANNELGROUP* grup;
 	float oyuncu;                /* the player's setting, percent */
 	float duck_hedef;            /* where the duck is going, percent */
 	float duck_bas;              /* where the current ramp started from */
@@ -2431,10 +2432,10 @@ time in the two - and the tests run offline while the game runs on a device.
 The DSP clock counts rendered samples in both. */
 static unsigned long long tga_dsp_saat() {
 	if (!g_tga_system) return 0;
-	FMOD_CHANNELGROUP* master = nullptr;
+	HS_CHANNELGROUP* master = nullptr;
 	unsigned long long saat = 0, ust = 0;
-	if (FMOD_System_GetMasterChannelGroup(g_tga_system, &master) == FMOD_OK && master
-		&& FMOD_ChannelGroup_GetDSPClock(master, &saat, &ust) == FMOD_OK) return saat;
+	if (HS_System_GetMasterChannelGroup(g_tga_system, &master) == HS_OK && master
+		&& HS_ChannelGroup_GetDSPClock(master, &saat, &ust) == HS_OK) return saat;
 	return 0;
 }
 
@@ -2449,7 +2450,7 @@ static float tga_bus_duck_simdi(int i) {
 	return (float)(b.duck_bas + (b.duck_hedef - b.duck_bas) * o);
 }
 
-static FMOD_CHANNELGROUP* tga_bus_group(int i);
+static HS_CHANNELGROUP* tga_bus_group(int i);
 
 static void tga_bus_uygula(int i) {
 	if (i < 0 || i >= TGA_BUS_SAYI) return;
@@ -2471,7 +2472,7 @@ static void tga_bus_uygula(int i) {
 	/* FMOD smooths a volume write across the block it lands in, so stepping
 	the ramp once per update is already click-free; the ramp exists so that no
 	caller has to write the fade loop by hand the way night.nvgt does. */
-	FMOD_ChannelGroup_SetVolume(b.grup, kazanc);
+	HS_ChannelGroup_SetVolume(b.grup, kazanc);
 }
 
 /* MASTER EQ: UC BANT, dB.
@@ -2496,22 +2497,22 @@ static void tga_bus_uygula(int i) {
  * Perde tabanindaki ayni ders (tga_sound.h pitch_kirp). Motor henuz yokken
  * yazilan deger dogrulanmamis olarak saklaniyor ve DSP kurulurken FMOD'un
  * kabul ettigi degere oturuyor. */
-static FMOD_DSP* g_tga_master_eq = nullptr;
+static HS_DSP* g_tga_master_eq = nullptr;
 static unsigned int g_tga_master_eq_nesil = 0;
 static float g_tga_eq_alt = 0.0f;
 static float g_tga_eq_orta = 0.0f;
 static float g_tga_eq_ust = 0.0f;
 
 /* Bir bandi yazar ve FMOD'un kabul ettigi degeri geri okur. */
-static void tga_eq_bant_yaz(FMOD_DSP* dsp, int pid, float& saklanan, float istenen) {
+static void tga_eq_bant_yaz(HS_DSP* dsp, int pid, float& saklanan, float istenen) {
 	saklanan = istenen;
 	if (!dsp) return;
-	if (FMOD_DSP_SetParameterFloat(dsp, pid, istenen) != FMOD_OK) return;
+	if (HS_DSP_SetParameterFloat(dsp, pid, istenen) != HS_OK) return;
 	float geri = istenen;
-	if (FMOD_DSP_GetParameterFloat(dsp, pid, &geri, nullptr, 0) == FMOD_OK) saklanan = geri;
+	if (HS_DSP_GetParameterFloat(dsp, pid, &geri, nullptr, 0) == HS_OK) saklanan = geri;
 }
 
-static FMOD_DSP* tga_master_eq_al() {
+static HS_DSP* tga_master_eq_al() {
 	if (!g_tga_system && !tga_engine_init()) return nullptr;
 	if (!g_tga_system) return nullptr;
 	if (g_tga_master_eq && g_tga_master_eq_nesil != g_tga_generation) {
@@ -2521,27 +2522,27 @@ static FMOD_DSP* tga_master_eq_al() {
 		g_tga_master_eq = nullptr;
 	}
 	if (g_tga_master_eq) return g_tga_master_eq;
-	FMOD_CHANNELGROUP* master = nullptr;
-	if (FMOD_System_GetMasterChannelGroup(g_tga_system, &master) != FMOD_OK || !master) {
+	HS_CHANNELGROUP* master = nullptr;
+	if (HS_System_GetMasterChannelGroup(g_tga_system, &master) != HS_OK || !master) {
 		return nullptr;
 	}
-	if (FMOD_System_CreateDSPByType(g_tga_system, FMOD_DSP_TYPE_THREE_EQ, &g_tga_master_eq) != FMOD_OK
+	if (HS_System_CreateDSPByType(g_tga_system, HS_DSP_TYPE_THREE_EQ, &g_tga_master_eq) != HS_OK
 		|| !g_tga_master_eq) {
 		g_tga_master_eq = nullptr;
 		return nullptr;
 	}
-	FMOD_DSP_SetParameterFloat(g_tga_master_eq, FMOD_DSP_THREE_EQ_LOWCROSSOVER, 250.0f);
-	FMOD_DSP_SetParameterFloat(g_tga_master_eq, FMOD_DSP_THREE_EQ_HIGHCROSSOVER, 4000.0f);
+	HS_DSP_SetParameterFloat(g_tga_master_eq, HS_DSP_THREE_EQ_LOWCROSSOVER, 250.0f);
+	HS_DSP_SetParameterFloat(g_tga_master_eq, HS_DSP_THREE_EQ_HIGHCROSSOVER, 4000.0f);
 	/* Saklanan kazanclar YENI DSP'ye yaziliyor: motor yokken yazilan bir deger
 	ancak boyle sese doner (bus kazanclarinda da ayni kural). */
-	tga_eq_bant_yaz(g_tga_master_eq, FMOD_DSP_THREE_EQ_LOWGAIN, g_tga_eq_alt, g_tga_eq_alt);
-	tga_eq_bant_yaz(g_tga_master_eq, FMOD_DSP_THREE_EQ_MIDGAIN, g_tga_eq_orta, g_tga_eq_orta);
-	tga_eq_bant_yaz(g_tga_master_eq, FMOD_DSP_THREE_EQ_HIGHGAIN, g_tga_eq_ust, g_tga_eq_ust);
+	tga_eq_bant_yaz(g_tga_master_eq, HS_DSP_THREE_EQ_LOWGAIN, g_tga_eq_alt, g_tga_eq_alt);
+	tga_eq_bant_yaz(g_tga_master_eq, HS_DSP_THREE_EQ_MIDGAIN, g_tga_eq_orta, g_tga_eq_orta);
+	tga_eq_bant_yaz(g_tga_master_eq, HS_DSP_THREE_EQ_HIGHGAIN, g_tga_eq_ust, g_tga_eq_ust);
 	/* GRAFIGE PARAMETRELERDEN SONRA: taze bir DSP kendi varsayilanlariyla
 	birkac blok kosar, ve bu durumda o blok duyulur (mikser yankisindaki ayni
 	gerekce). */
-	if (FMOD_ChannelGroup_AddDSP(master, FMOD_CHANNELCONTROL_DSP_HEAD, g_tga_master_eq) != FMOD_OK) {
-		FMOD_DSP_Release(g_tga_master_eq);
+	if (HS_ChannelGroup_AddDSP(master, HS_CHANNELCONTROL_DSP_HEAD, g_tga_master_eq) != HS_OK) {
+		HS_DSP_Release(g_tga_master_eq);
 		g_tga_master_eq = nullptr;
 		return nullptr;
 	}
@@ -2560,19 +2561,19 @@ static void tga_master_eq_yenile() {
 }
 
 static void tga_master_eq_set(float alt, float orta, float ust) {
-	FMOD_DSP* d = tga_master_eq_al();
-	tga_eq_bant_yaz(d, FMOD_DSP_THREE_EQ_LOWGAIN, g_tga_eq_alt, alt);
-	tga_eq_bant_yaz(d, FMOD_DSP_THREE_EQ_MIDGAIN, g_tga_eq_orta, orta);
-	tga_eq_bant_yaz(d, FMOD_DSP_THREE_EQ_HIGHGAIN, g_tga_eq_ust, ust);
+	HS_DSP* d = tga_master_eq_al();
+	tga_eq_bant_yaz(d, HS_DSP_THREE_EQ_LOWGAIN, g_tga_eq_alt, alt);
+	tga_eq_bant_yaz(d, HS_DSP_THREE_EQ_MIDGAIN, g_tga_eq_orta, orta);
+	tga_eq_bant_yaz(d, HS_DSP_THREE_EQ_HIGHGAIN, g_tga_eq_ust, ust);
 }
 static void tga_master_eq_set_alt(float v) {
-	tga_eq_bant_yaz(tga_master_eq_al(), FMOD_DSP_THREE_EQ_LOWGAIN, g_tga_eq_alt, v);
+	tga_eq_bant_yaz(tga_master_eq_al(), HS_DSP_THREE_EQ_LOWGAIN, g_tga_eq_alt, v);
 }
 static void tga_master_eq_set_orta(float v) {
-	tga_eq_bant_yaz(tga_master_eq_al(), FMOD_DSP_THREE_EQ_MIDGAIN, g_tga_eq_orta, v);
+	tga_eq_bant_yaz(tga_master_eq_al(), HS_DSP_THREE_EQ_MIDGAIN, g_tga_eq_orta, v);
 }
 static void tga_master_eq_set_ust(float v) {
-	tga_eq_bant_yaz(tga_master_eq_al(), FMOD_DSP_THREE_EQ_HIGHGAIN, g_tga_eq_ust, v);
+	tga_eq_bant_yaz(tga_master_eq_al(), HS_DSP_THREE_EQ_HIGHGAIN, g_tga_eq_ust, v);
 }
 /* OKUMA DSP KURMUYOR: EQ'ya hic dokunmamis bir oyun 0 okur ve hicbir sey
 odemez. */
@@ -2592,7 +2593,7 @@ static void tga_bus_update() {
 	}
 }
 
-static FMOD_CHANNELGROUP* tga_bus_group(int i) {
+static HS_CHANNELGROUP* tga_bus_group(int i) {
 	if (!g_tga_system || i < 0 || i >= TGA_BUS_SAYI) return nullptr;
 	/* FMOD releases the groups and their DSPs with the system, so after a
 	shutdown every pointer here dangles and handing a stale group to the next
@@ -2608,30 +2609,30 @@ static FMOD_CHANNELGROUP* tga_bus_group(int i) {
 	tga_bus& b = g_tga_bus[i];
 	if (b.grup) return b.grup;
 	const std::string ad = std::string("tg_audio ") + b.ad;
-	if (FMOD_System_CreateChannelGroup(g_tga_system, ad.c_str(), &b.grup) != FMOD_OK) {
+	if (HS_System_CreateChannelGroup(g_tga_system, ad.c_str(), &b.grup) != HS_OK) {
 		b.grup = nullptr;
 		return nullptr;
 	}
-	FMOD_CHANNELGROUP* ust = nullptr;
+	HS_CHANNELGROUP* ust = nullptr;
 	if (b.ebeveyn >= 0) ust = tga_bus_group(b.ebeveyn);
-	else if (FMOD_System_GetMasterChannelGroup(g_tga_system, &ust) != FMOD_OK) ust = nullptr;
-	if (ust) FMOD_ChannelGroup_AddGroup(ust, b.grup, 0, nullptr);
+	else if (HS_System_GetMasterChannelGroup(g_tga_system, &ust) != HS_OK) ust = nullptr;
+	if (ust) HS_ChannelGroup_AddGroup(ust, b.grup, 0, nullptr);
 	if (i == TGA_BUS_DIEGETIC) {
-		g_tga_ortam_desc = FMOD_DSP_DESCRIPTION{};
-		g_tga_ortam_desc.pluginsdkversion = FMOD_PLUGIN_SDK_VERSION;
+		g_tga_ortam_desc = HS_DSP_DESCRIPTION{};
+		g_tga_ortam_desc.pluginsdkversion = HS_PLUGIN_SDK_VERSION;
 		strncpy(g_tga_ortam_desc.name, "tg_audio medium", sizeof(g_tga_ortam_desc.name) - 1);
 		g_tga_ortam_desc.version = 1;
 		/* FMOD 2.04: channel contract in the descriptor instead of buffer
 		counts. The old body wrote `*outchannels = inchannels`, i.e. "same
 		count out as in" -- that is exactly outchannels 0, so the behaviour
 		carries over unchanged. */
-		g_tga_ortam_desc.mode = FMOD_DSP_MODE_FILTER;
+		g_tga_ortam_desc.mode = HS_DSP_MODE_FILTER;
 		g_tga_ortam_desc.inchannels = 0;
 		g_tga_ortam_desc.outchannels = 0;
 		g_tga_ortam_desc.process = tga_ortam_process_cb;
-		if (FMOD_System_CreateDSP(g_tga_system, &g_tga_ortam_desc, &g_tga_world_dsp) == FMOD_OK
+		if (HS_System_CreateDSP(g_tga_system, &g_tga_ortam_desc, &g_tga_world_dsp) == HS_OK
 			&& g_tga_world_dsp) {
-			FMOD_ChannelGroup_AddDSP(b.grup, FMOD_CHANNELCONTROL_DSP_TAIL, g_tga_world_dsp);
+			HS_ChannelGroup_AddDSP(b.grup, HS_CHANNELCONTROL_DSP_TAIL, g_tga_world_dsp);
 		} else {
 			g_tga_world_dsp = nullptr;
 		}
@@ -2645,7 +2646,7 @@ static FMOD_CHANNELGROUP* tga_bus_group(int i) {
 
 /* The world bus by name, kept because two callers outside this file ask for it
 and neither should have to know the enum. */
-static FMOD_CHANNELGROUP* tga_world_group() { return tga_bus_group(TGA_BUS_WORLD); }
+static HS_CHANNELGROUP* tga_world_group() { return tga_bus_group(TGA_BUS_WORLD); }
 
 /* Clears whatever mix matrix a recycled channel still carries, and this is a
 measured requirement rather than a precaution.
@@ -2682,15 +2683,15 @@ source (2x1) and a stereo one (2x2), and guessing wrong installs a NEW defect
 in place of the old one. The explicit identity is only a fallback for a build
 whose SetMixMatrix rejects a null matrix, and it needs the source's channel
 count for exactly that reason. */
-static void tga_kanal_matris_sifirla(FMOD_CHANNEL* ch, int giris_kanali) {
+static void tga_kanal_matris_sifirla(HS_CHANNEL* ch, int giris_kanali) {
 	if (!ch) return;
-	if (FMOD_Channel_SetMixMatrix(ch, nullptr, 0, 0, 0) == FMOD_OK) return;
+	if (HS_Channel_SetMixMatrix(ch, nullptr, 0, 0, 0) == HS_OK) return;
 	if (giris_kanali >= 2) {
 		float m[4] = { 1.0f, 0.0f, 0.0f, 1.0f };
-		FMOD_Channel_SetMixMatrix(ch, m, 2, 2, 0);
+		HS_Channel_SetMixMatrix(ch, m, 2, 2, 0);
 	} else {
 		float m[2] = { 1.0f, 1.0f };
-		FMOD_Channel_SetMixMatrix(ch, m, 2, 1, 0);
+		HS_Channel_SetMixMatrix(ch, m, 2, 1, 0);
 	}
 }
 
@@ -2760,14 +2761,14 @@ static void tga_bus_reset() {
 }
 
 
-static FMOD_DSP_DESCRIPTION g_tga_dsp_desc{};
+static HS_DSP_DESCRIPTION g_tga_dsp_desc{};
 
 static void tga_dsp_init_desc() {
-	g_tga_dsp_desc = FMOD_DSP_DESCRIPTION{};
-	g_tga_dsp_desc.pluginsdkversion = FMOD_PLUGIN_SDK_VERSION;
+	g_tga_dsp_desc = HS_DSP_DESCRIPTION{};
+	g_tga_dsp_desc.pluginsdkversion = HS_PLUGIN_SDK_VERSION;
 	strncpy(g_tga_dsp_desc.name, "tg_audio spatialiser", sizeof(g_tga_dsp_desc.name) - 1);
 	g_tga_dsp_desc.version = 1;
-	/* FMOD 2.04 channel contract, and it replaces the FMOD_DSP_SetChannelFormat
+	/* FMOD 2.04 channel contract, and it replaces the HS_DSP_SetChannelFormat
 	call that used to sit in tga_dsp_create (that function is gone in 2.04).
 	!!! inchannels, NOT outchannels !!! The old call pinned the DSP's INPUT to
 	two channels -- FMOD up/downmixes before the callback -- and the output
@@ -2779,7 +2780,7 @@ static void tga_dsp_init_desc() {
 	passthrough path. The downmix loop in the callback stays for the same
 	reason the old comment gave -- a mono file arrives here already upmixed
 	1 -> 2 and is averaged back for the binaural effect. */
-	g_tga_dsp_desc.mode = FMOD_DSP_MODE_FILTER;
+	g_tga_dsp_desc.mode = HS_DSP_MODE_FILTER;
 	g_tga_dsp_desc.inchannels = 2;
 	g_tga_dsp_desc.outchannels = 0;
 	/* No create callback; see the state ownership note at the top. */
@@ -2792,7 +2793,7 @@ static void tga_dsp_init_desc() {
 kaynak_kanal_sayisi). Two or more selects the stereo chain; a file with more
 than two channels is downmixed to two by FMOD before the callback, and its L/R
 pair is what gets spatialised. */
-static bool tga_dsp_create(FMOD_DSP** out, std::shared_ptr<tga_space_snapshot> space,
+static bool tga_dsp_create(HS_DSP** out, std::shared_ptr<tga_space_snapshot> space,
 	int kaynak_kanal) {
 	if (!g_tga_system || !tga_phonon_ready() || !out) return false;
 	/* The creating thread is the game thread by definition: this is only ever
@@ -2863,11 +2864,11 @@ static bool tga_dsp_create(FMOD_DSP** out, std::shared_ptr<tga_space_snapshot> s
 	}
 
 	const auto tf0 = std::chrono::steady_clock::now();
-	FMOD_DSP* dsp = nullptr;
-	const FMOD_RESULT fres = FMOD_System_CreateDSP(g_tga_system, &g_tga_dsp_desc, &dsp);
+	HS_DSP* dsp = nullptr;
+	const HS_RESULT fres = HS_System_CreateDSP(g_tga_system, &g_tga_dsp_desc, &dsp);
 	tga_en_buyuk(g_tga_us_fmod, (unsigned int)std::chrono::duration_cast<std::chrono::microseconds>(
 		std::chrono::steady_clock::now() - tf0).count());
-	if (fres != FMOD_OK) {
+	if (fres != HS_OK) {
 		iplAudioBufferFree(g_tga_ipl, &st->mono_in);
 		iplAudioBufferFree(g_tga_ipl, &st->direct_out);
 		iplAudioBufferFree(g_tga_ipl, &st->stereo_out);
@@ -2876,7 +2877,7 @@ static bool tga_dsp_create(FMOD_DSP** out, std::shared_ptr<tga_space_snapshot> s
 		delete st;
 		return false;
 	}
-	FMOD_DSP_SetUserData(dsp, st);
+	HS_DSP_SetUserData(dsp, st);
 	/* FORCE A TWO-CHANNEL INPUT FORMAT.
 	
 	Without this a mono sound is never spatialised. FMOD gives a plugin DSP
@@ -2896,7 +2897,7 @@ static bool tga_dsp_create(FMOD_DSP** out, std::shared_ptr<tga_space_snapshot> s
 	the assumption that the output count is pinned independently would feed
 	the binaural effect two channels and change what it does. */
 	/* !!! THE CALL THAT USED TO BE HERE IS GONE IN FMOD 2.04 !!!
-	FMOD_DSP_SetChannelFormat was removed along with the read/shouldiprocess
+	HS_DSP_SetChannelFormat was removed along with the read/shouldiprocess
 	callbacks; the channel contract is now declared once in the descriptor
 	(tga_dsp_init_desc: inchannels 2, outchannels 0). Everything the comment
 	above describes still holds -- the two-channel INPUT is still forced, just

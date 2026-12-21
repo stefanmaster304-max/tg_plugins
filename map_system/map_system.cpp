@@ -78,10 +78,84 @@ float min_x,max_x,min_y,max_y,min_z,max_z;
 bool trackable;
 bool stair;
 bool is_wall;
-int frame_index;
+/* The frame register_object_to_chunks listed the stored object in, -1 until
+   then (and for an object it never lists), so unregister never reads garbage. */
+int frame_index=-1;
 bool contains(float x,float y,float z)const{
 return(x>=min_x&&x<=max_x&&y>=min_y&&y<=max_y&&z>=min_z&&z<=max_z);
 }
+};
+/* ============================================================
+   CELL INDEX (map_index_enable) - additive, see the block after all_maps
+   ============================================================ */
+/* A map that opts in keeps, next to its chunks, an index that answers what
+   top_object_at and map_is_stair answer, by the same rule, without their
+   linear scans (an id whose objects share one chunk vector entry, -1 above
+   all, made a cell cost every object of that id). Every object is a slot
+   holding its box and its order key: its id, then its place under that id,
+   the order top_object_at picks by (the highest id wins, and under one id the
+   last one added). A slot is listed in the buckets of the finest of three
+   grids where it meets at most IX_SPREAD of them, else in big; the slots of a
+   bucket stay descending by key, so a lookup walks the point's one bucket per
+   grid from the highest key down to the best key found so far. Stairs get a
+   set of their own. Grids are flatter than wide (floors stack, walls stand
+   tall). */
+const int IX_LEVELS=3;
+const int IX_SHIFT_XY[IX_LEVELS]={3,7,12};
+const int IX_SHIFT_Z[IX_LEVELS]={2,5,9};
+const long long IX_SPREAD=64;
+/* The most bucket entries one set may hold (4 bytes each plus the table); a
+   slot that would pass it goes coarser, then to big. */
+const long long IX_BUDGET=4000000;
+const unsigned long long IX_EMPTY=~0ull;
+const unsigned long long IX_GOLD=0x9E3779B97F4A7C15ull;
+struct IxSlot{
+float min_x,max_x,min_y,max_y,min_z,max_z;
+long long key;
+/* The object is (*list)[pos]: a map node's vector stays where it is until its
+   id is removed, which removes the slot first. */
+const vector<MapObject>* list;
+unsigned pos;
+int id;
+/* The grid level the slot is listed at in each set, -1 for big. */
+signed char level_all,level_stair;
+bool stair;
+/* Not listed by register_object_to_chunks the usual way (outside the x limits,
+   or cut off at its loop cap): such a slot is answered only where the legacy
+   chunks list its id, as top_object_at would. */
+bool irregular;
+bool contains(float x,float y,float z)const{
+return(x>=min_x&&x<=max_x&&y>=min_y&&y<=max_y&&z>=min_z&&z<=max_z);
+}
+};
+/* An open-addressed table from bucket key to the bucket's first node. Keys are
+   never taken out (an emptied bucket stays, empty), so a probe needs no
+   tombstones. */
+const unsigned IX_NIL=0xFFFFFFFFu;
+struct IxGrid{
+vector<unsigned long long> keys;
+vector<unsigned> heads;
+size_t used=0;
+};
+/* A bucket is a list of nodes from the set's one pool, descending by key, so a
+   slot added after the others (the usual case) goes in at the head and a
+   lookup walks from the highest key down; no bucket owns an allocation. */
+struct IxNode{
+unsigned slot,next;
+};
+struct IxSet{
+IxGrid grids[IX_LEVELS];
+vector<IxNode> nodes;
+vector<unsigned> free_nodes;
+vector<unsigned> big;
+long long entries=0;
+};
+struct CellIndex{
+vector<IxSlot> slots;
+vector<unsigned> free_slots;
+unordered_map<int,vector<unsigned>> by_id;
+IxSet all,stairs;
+vector<unsigned> irregular;
 };
 struct MapZone{
 int id;
@@ -160,12 +234,279 @@ map<int,vector<MapReplenishZone>>thirst_reset_zones;
 map<int,vector<MapReplenishZone>>hunger_reset_zones;
 map<int,MapFX>effects;
 map<int,vector<MapClimate>>climates;
+/* The cell index, null until map_index_enable. */
+unique_ptr<CellIndex> index;
+/* The layer world the map is joined to (map_layer_join), if any. */
+string layer_world;
+bool in_world;
 GameMapData(string n):name(n),center_x(0),center_y(0),center_z(0),owner(""),description(""),storage_data(""),
-open_hour(0),close_hour(24),next_climate_index(0),
+open_hour(0),close_hour(24),next_climate_index(0),in_world(false),
 world_min_x(MIN_COORD_LIMIT),world_min_y(MIN_COORD_LIMIT),world_min_z(MIN_COORD_LIMIT),
 world_max_x(MAX_COORD_LIMIT),world_max_y(MAX_COORD_LIMIT),world_max_z(MAX_COORD_LIMIT){}
 };
 map<string,unique_ptr<GameMapData>>all_maps;
+/* ============================================================
+   CELL INDEX AND LAYER WORLDS: upkeep
+   ============================================================ */
+/* A cell coordinate clamped into int range; the grids are keyed by it, so a
+   clamp only ever merges buckets (each slot is still tested by its box). */
+static inline int ix_floor(float v){
+if(v<-1073741824.0f)return -1073741824;
+if(v>1073741823.0f)return 1073741823;
+return (int)floorf(v);
+}
+/* 21 bits per axis; a key that wraps only shares a bucket, never loses one. The
+   top bit is never set, so no key is IX_EMPTY. */
+static inline unsigned long long ix_key(int bx,int by,int bz){
+return ((unsigned long long)((unsigned)(bx+1048576)&0x1FFFFFu)<<42)|((unsigned long long)((unsigned)(by+1048576)&0x1FFFFFu)<<21)|(unsigned long long)((unsigned)(bz+1048576)&0x1FFFFFu);
+}
+static inline size_t ix_hash(unsigned long long key,size_t mask){
+return (size_t)((key*IX_GOLD)>>32)&mask;
+}
+/* The first node of key's bucket, IX_NIL for none. */
+static unsigned ix_head(const IxGrid& g,unsigned long long key){
+if(g.used==0)return IX_NIL;
+size_t mask=g.keys.size()-1;
+size_t h=ix_hash(key,mask);
+for(;;){
+unsigned long long k=g.keys[h];
+if(k==key)return g.heads[h];
+if(k==IX_EMPTY)return IX_NIL;
+h=(h+1)&mask;
+}
+}
+/* The head of key's bucket, made when missing; the table doubles past half
+   full. */
+static unsigned& ix_head_ref(IxGrid& g,unsigned long long key){
+if((g.used+1)*2>g.keys.size()){
+size_t size=g.keys.empty()?64:g.keys.size()*2;
+vector<unsigned long long> keys(size,IX_EMPTY);
+vector<unsigned> heads(size,IX_NIL);
+size_t mask=size-1;
+for(size_t i=0;i<g.keys.size();i++){
+if(g.keys[i]==IX_EMPTY)continue;
+size_t h=ix_hash(g.keys[i],mask);
+while(keys[h]!=IX_EMPTY)h=(h+1)&mask;
+keys[h]=g.keys[i];
+heads[h]=g.heads[i];
+}
+g.keys.swap(keys);
+g.heads.swap(heads);
+}
+size_t mask=g.keys.size()-1;
+size_t h=ix_hash(key,mask);
+for(;;){
+unsigned long long k=g.keys[h];
+if(k==key)return g.heads[h];
+if(k==IX_EMPTY)break;
+h=(h+1)&mask;
+}
+g.keys[h]=key;
+g.used++;
+return g.heads[h];
+}
+/* Links slot s into the bucket at head, keeping it descending by key. The
+   node is taken first, so no pointer into the pool outlives a growth. */
+static void ix_link(IxSet& set,unsigned& head,const vector<IxSlot>& slots,unsigned s){
+unsigned n;
+if(!set.free_nodes.empty()){
+n=set.free_nodes.back();
+set.free_nodes.pop_back();
+}else{
+n=(unsigned)set.nodes.size();
+set.nodes.push_back(IxNode());
+}
+long long key=slots[s].key;
+unsigned* at=&head;
+while(*at!=IX_NIL&&slots[set.nodes[*at].slot].key>key)at=&set.nodes[*at].next;
+set.nodes[n].slot=s;
+set.nodes[n].next=*at;
+*at=n;
+}
+static void ix_unlink(IxSet& set,unsigned& head,unsigned s){
+unsigned* at=&head;
+while(*at!=IX_NIL){
+unsigned n=*at;
+if(set.nodes[n].slot==s){
+*at=set.nodes[n].next;
+set.free_nodes.push_back(n);
+return;
+}
+at=&set.nodes[n].next;
+}
+}
+/* Ascending by key (big and the irregular list); slots are mostly added in
+   key order, so the scan from the end usually stops at once. */
+static void ix_insert_sorted(vector<unsigned>& v,const vector<IxSlot>& slots,unsigned s){
+long long key=slots[s].key;
+size_t i=v.size();
+while(i>0&&slots[v[i-1]].key>key)i--;
+v.insert(v.begin()+i,s);
+}
+static void ix_erase(vector<unsigned>& v,unsigned s){
+for(size_t i=v.size();i>0;i--){
+if(v[i-1]==s){v.erase(v.begin()+(i-1));return;}
+}
+}
+struct IxRange{
+int x0,x1,y0,y1,z0,z1;
+long long count;
+};
+/* The buckets slot s meets at grid level l; count is 0 for an inverted box,
+   which holds no point and is listed nowhere. */
+static IxRange ix_range(const IxSlot& s,int l){
+int sxy=IX_SHIFT_XY[l],sz=IX_SHIFT_Z[l];
+IxRange r={ix_floor(s.min_x)>>sxy,ix_floor(s.max_x)>>sxy,ix_floor(s.min_y)>>sxy,ix_floor(s.max_y)>>sxy,ix_floor(s.min_z)>>sz,ix_floor(s.max_z)>>sz,0};
+long long nx=(long long)r.x1-r.x0+1,ny=(long long)r.y1-r.y0+1,nz=(long long)r.z1-r.z0+1;
+if(nx<=0||ny<=0||nz<=0)return r;
+/* Capped so the product cannot overflow; anything past the spread is only
+   ever compared against it. */
+if(nx>IX_SPREAD+1)nx=IX_SPREAD+1;
+if(ny>IX_SPREAD+1)ny=IX_SPREAD+1;
+if(nz>IX_SPREAD+1)nz=IX_SPREAD+1;
+r.count=nx*ny*nz;
+return r;
+}
+/* Lists slot s in set at the finest level that takes it; returns that level,
+   -1 for big. */
+static signed char ix_set_add(IxSet& set,const vector<IxSlot>& slots,unsigned s){
+const IxSlot& o=slots[s];
+for(int l=0;l<IX_LEVELS;l++){
+IxRange r=ix_range(o,l);
+if(r.count==0)return (signed char)l;
+if(r.count>IX_SPREAD||set.entries+r.count>IX_BUDGET)continue;
+IxGrid& g=set.grids[l];
+for(int x=r.x0;x<=r.x1;x++)for(int y=r.y0;y<=r.y1;y++)for(int z=r.z0;z<=r.z1;z++)ix_link(set,ix_head_ref(g,ix_key(x,y,z)),slots,s);
+set.entries+=r.count;
+return (signed char)l;
+}
+ix_insert_sorted(set.big,slots,s);
+return -1;
+}
+static void ix_set_remove(IxSet& set,const vector<IxSlot>& slots,unsigned s,signed char level){
+const IxSlot& o=slots[s];
+if(level<0){
+ix_erase(set.big,s);
+return;
+}
+IxRange r=ix_range(o,level);
+if(r.count==0)return;
+IxGrid& g=set.grids[level];
+for(int x=r.x0;x<=r.x1;x++)for(int y=r.y0;y<=r.y1;y++)for(int z=r.z0;z<=r.z1;z++)ix_unlink(set,ix_head_ref(g,ix_key(x,y,z)),s);
+set.entries-=r.count;
+}
+/* Whether register_object_to_chunks lists o the usual way: in every chunk of
+   its frame its box meets. It skips an object outside the x limits and stops
+   after max_loops chunks; a box that is not finite, or too large for int
+   chunk numbers, is left to the legacy listing as well. */
+static bool ix_irregular(const MapObject& o){
+if(o.min_x<MIN_COORD_LIMIT||o.max_x>MAX_COORD_LIMIT)return true;
+const float lim=1.0e9f;
+const float v[6]={o.min_x,o.max_x,o.min_y,o.max_y,o.min_z,o.max_z};
+for(int i=0;i<6;i++){
+if(!(v[i]>=-lim&&v[i]<=lim))return true;
+}
+int f=get_appropriate_frame_index(o.min_x,o.max_x,o.min_y,o.max_y,o.min_z,o.max_z);
+float size=(float)FRAME_SIZES[f];
+long long nx=(long long)floor(o.max_x/size)-(long long)floor(o.min_x/size)+1;
+long long ny=(long long)floor(o.max_y/size)-(long long)floor(o.min_y/size)+1;
+long long nz=(long long)floor(o.max_z/size)-(long long)floor(o.min_z/size)+1;
+if(nx<=0||ny<=0||nz<=0)return false;
+return nx*ny*nz>100000;
+}
+/* Indexes object pos of id, just added (or already there when the index is
+   made). */
+static void ix_add_at(GameMapData* m,int id,const vector<MapObject>& list,unsigned pos){
+CellIndex* ix=m->index.get();
+const MapObject& o=list[pos];
+unsigned s;
+if(!ix->free_slots.empty()){
+s=ix->free_slots.back();
+ix->free_slots.pop_back();
+}else{
+s=(unsigned)ix->slots.size();
+ix->slots.emplace_back();
+}
+IxSlot& d=ix->slots[s];
+d.min_x=o.min_x;d.max_x=o.max_x;
+d.min_y=o.min_y;d.max_y=o.max_y;
+d.min_z=o.min_z;d.max_z=o.max_z;
+d.key=(long long)id*4294967296LL+(long long)pos;
+d.list=&list;
+d.pos=pos;
+d.id=id;
+d.stair=o.stair;
+d.irregular=ix_irregular(o);
+d.level_all=-1;
+d.level_stair=-1;
+ix->by_id[id].push_back(s);
+if(d.irregular){
+ix->irregular.push_back(s);
+return;
+}
+d.level_all=ix_set_add(ix->all,ix->slots,s);
+if(d.stair)d.level_stair=ix_set_add(ix->stairs,ix->slots,s);
+}
+/* The hook of map_add_tile and map_add_wall: the object just pushed under id. */
+static void ix_added(GameMapData* m,int id){
+if(!m->index)return;
+auto it=m->objects.find(id);
+if(it==m->objects.end()||it->second.empty())return;
+ix_add_at(m,id,it->second,(unsigned)it->second.size()-1);
+}
+/* The hook of map_remove_tile_from_id, before the id's objects go. */
+static void ix_removed(GameMapData* m,int id){
+CellIndex* ix=m->index.get();
+if(ix==nullptr)return;
+auto it=ix->by_id.find(id);
+if(it==ix->by_id.end())return;
+for(unsigned s:it->second){
+IxSlot& d=ix->slots[s];
+if(d.irregular)ix_erase(ix->irregular,s);
+else{
+ix_set_remove(ix->all,ix->slots,s,d.level_all);
+if(d.stair)ix_set_remove(ix->stairs,ix->slots,s,d.level_stair);
+}
+d.list=nullptr;
+ix->free_slots.push_back(s);
+}
+ix->by_id.erase(it);
+}
+/* A layer world (map_layer_join): maps answered together by rank, the
+   highest-ranked one whose box holds a point and whose top object there is not
+   a pass mark answering it. pass_type is a type that answers nothing in its
+   map (the point goes on to the maps below); a type that starts with
+   fallback_prefix does the same, and the rest of it is the answer when no map
+   below answers. Both are off while empty.
+   Assumptions: like the rest of the plugin, the index and the worlds are not
+   synchronised, so every map_* call comes from the one script thread. A
+   world's order is the rank and sub given at the last map_layer_join; a caller
+   that ranks its maps anew joins them again. Id INT_MIN is never answered by
+   the index, as top_object_at never answers it (its best id starts there). */
+struct WorldLayer{
+GameMapData* m;
+int rank,sub;
+float min_x,max_x,min_y,max_y,min_z,max_z;
+};
+struct LayerWorld{
+vector<WorldLayer> layers;
+string pass_type,fallback_prefix;
+};
+static unordered_map<string,LayerWorld> g_worlds;
+/* Takes m out of its world; map_delete and map_reset_system call it, so a world
+   never holds a deleted map. */
+static void world_leave(GameMapData* m){
+if(!m->in_world)return;
+auto it=g_worlds.find(m->layer_world);
+if(it!=g_worlds.end()){
+vector<WorldLayer>& v=it->second.layers;
+for(size_t i=0;i<v.size();i++){
+if(v[i].m==m){v.erase(v.begin()+i);break;}
+}
+}
+m->in_world=false;
+m->layer_world.clear();
+}
 void register_object_to_chunks(GameMapData* m,MapObject& obj){
 if(obj.min_x<MIN_COORD_LIMIT||obj.max_x>MAX_COORD_LIMIT)return;
 int f_idx=get_appropriate_frame_index(obj.min_x,obj.max_x,obj.min_y,obj.max_y,obj.min_z,obj.max_z);
@@ -207,9 +548,15 @@ int start_cy=floor(obj.min_y/size);
 int end_cy=floor(obj.max_y/size);
 int start_cz=floor(obj.min_z/size);
 int end_cz=floor(obj.max_z/size);
+/* The same cap and order as register_object_to_chunks, so exactly the chunks
+   it listed are visited (a cut-off giant costs what its registration did). */
+long long loop_count=0;
+long long max_loops=100000;
 for(int x=start_cx;x<=end_cx;x++){
 for(int y=start_cy;y<=end_cy;y++){
 for(int z=start_cz;z<=end_cz;z++){
+loop_count++;
+if(loop_count>max_loops)return;
 int cx=x;int cy=y;int cz=z;
 unsigned long long ux=(long long)cx+HASH_OFFSET;
 unsigned long long uy=(long long)cy+HASH_OFFSET;
@@ -303,12 +650,15 @@ all_maps[name]=make_unique<GameMapData>(name);
 }
 bool map_delete(string name){
 if(all_maps.find(name)!=all_maps.end()){
+world_leave(all_maps[name].get());
 all_maps.erase(name);
 return true;
 }
 return false;
 }
 void map_reset_system(){
+/* Every world goes, pass marks with it: no map it held survives. */
+g_worlds.clear();
 all_maps.clear();
 }
 void map_set_center(string mapName,float x,float y,float z){
@@ -436,7 +786,9 @@ obj.trackable=trackable;
 obj.stair=stair;
 obj.is_wall=false;
 m->objects[id].push_back(obj);
-register_object_to_chunks(m,obj);
+/* The stored copy is registered, so it keeps the frame unregister needs. */
+register_object_to_chunks(m,m->objects[id].back());
+ix_added(m,id);
 }
 void map_add_wall(string mapName,float minx,float maxx,float miny,float maxy,float minz,float maxz,string type,int id){
 if(all_maps.find(mapName)==all_maps.end())return;
@@ -451,7 +803,8 @@ obj.trackable=false;
 obj.stair=false;
 obj.is_wall=true;
 m->objects[id].push_back(obj);
-register_object_to_chunks(m,obj);
+register_object_to_chunks(m,m->objects[id].back());
+ix_added(m,id);
 }
 void map_remove_tile_from_id(string mapName,int id){
 if(all_maps.find(mapName)==all_maps.end())return;
@@ -461,6 +814,7 @@ vector<MapObject>& targets=m->objects[id];
 for(const auto& obj:targets){
 unregister_object_from_chunks(m,obj);
 }
+ix_removed(m,id);
 m->objects.erase(id);
 }
 /* ============================================================
@@ -1599,6 +1953,309 @@ found=true;
 }
 return result;
 }
+/* ============================================================
+   CELL INDEX AND LAYER WORLDS: queries
+   ============================================================ */
+static GameMapData* ix_map(const string& name){
+auto it=all_maps.find(name);
+return(it==all_maps.end())?nullptr:it->second.get();
+}
+/* Whether the legacy chunks list id at the point in any frame: what lets
+   top_object_at and map_is_stair see an irregular object there. */
+static bool ix_listed(GameMapData* m,int id,float x,float y,float z){
+for(int i=0;i<TOTAL_FRAMES;i++){
+auto ck=m->chunks[i].find(get_chunk_hash(x,y,z,FRAME_SIZES[i]));
+if(ck==m->chunks[i].end())continue;
+for(int v:ck->second){
+if(v==id)return true;
+}
+}
+return false;
+}
+/* top_object_at, through the index when the map has one. */
+static const MapObject* ix_top(GameMapData* m,float x,float y,float z){
+const CellIndex* ix=m->index.get();
+if(ix==nullptr)return top_object_at(m,x,y,z);
+if(!(x>=MIN_COORD_LIMIT&&x<=MAX_COORD_LIMIT)||y!=y||z!=z)return nullptr;
+int fx=ix_floor(x),fy=ix_floor(y),fz=ix_floor(z);
+const vector<IxSlot>& slots=ix->slots;
+/* Above every key of id INT_MIN, which top_object_at never answers. */
+long long best=(long long)INT_MIN*4294967296LL+4294967295LL;
+const IxSlot* hit=nullptr;
+const IxNode* nodes=ix->all.nodes.data();
+for(int l=0;l<IX_LEVELS;l++){
+for(unsigned n=ix_head(ix->all.grids[l],ix_key(fx>>IX_SHIFT_XY[l],fy>>IX_SHIFT_XY[l],fz>>IX_SHIFT_Z[l]));n!=IX_NIL;n=nodes[n].next){
+const IxSlot& s=slots[nodes[n].slot];
+if(s.key<=best)break;
+if(s.contains(x,y,z)){best=s.key;hit=&s;break;}
+}
+}
+const vector<unsigned>& big=ix->all.big;
+for(size_t i=big.size();i>0;i--){
+const IxSlot& s=slots[big[i-1]];
+if(s.key<=best)break;
+if(s.contains(x,y,z)){best=s.key;hit=&s;break;}
+}
+for(unsigned si:ix->irregular){
+const IxSlot& s=slots[si];
+if(s.key>best&&s.contains(x,y,z)&&ix_listed(m,s.id,x,y,z)){best=s.key;hit=&s;}
+}
+return hit?&(*hit->list)[hit->pos]:nullptr;
+}
+/* map_is_stair on a map pointer: any listed stair object holding the point. */
+static bool legacy_stair(GameMapData* m,float x,float y,float z){
+if(x<MIN_COORD_LIMIT||x>MAX_COORD_LIMIT)return false;
+for(int i=TOTAL_FRAMES-1;i>=0;i--){
+auto ck=m->chunks[i].find(get_chunk_hash(x,y,z,FRAME_SIZES[i]));
+if(ck==m->chunks[i].end())continue;
+for(int id:ck->second){
+auto ob=m->objects.find(id);
+if(ob==m->objects.end())continue;
+for(const auto& obj:ob->second){
+if(obj.contains(x,y,z)&&obj.stair)return true;
+}
+}
+}
+return false;
+}
+static bool ix_stair(GameMapData* m,float x,float y,float z){
+const CellIndex* ix=m->index.get();
+if(ix==nullptr)return legacy_stair(m,x,y,z);
+if(!(x>=MIN_COORD_LIMIT&&x<=MAX_COORD_LIMIT)||y!=y||z!=z)return false;
+int fx=ix_floor(x),fy=ix_floor(y),fz=ix_floor(z);
+const vector<IxSlot>& slots=ix->slots;
+const IxNode* nodes=ix->stairs.nodes.data();
+for(int l=0;l<IX_LEVELS;l++){
+for(unsigned n=ix_head(ix->stairs.grids[l],ix_key(fx>>IX_SHIFT_XY[l],fy>>IX_SHIFT_XY[l],fz>>IX_SHIFT_Z[l]));n!=IX_NIL;n=nodes[n].next){
+if(slots[nodes[n].slot].contains(x,y,z))return true;
+}
+}
+for(unsigned si:ix->stairs.big){
+if(slots[si].contains(x,y,z))return true;
+}
+for(unsigned si:ix->irregular){
+const IxSlot& s=slots[si];
+if(s.stair&&s.contains(x,y,z)&&ix_listed(m,s.id,x,y,z))return true;
+}
+return false;
+}
+/* Makes the map's cell index from what it holds and keeps it from then on;
+   true when the map exists (an index already there stays). */
+bool map_index_enable(const string& mapName){
+GameMapData* m=ix_map(mapName);
+if(m==nullptr)return false;
+if(m->index)return true;
+m->index=make_unique<CellIndex>();
+for(auto& entry:m->objects){
+const vector<MapObject>& list=entry.second;
+for(unsigned pos=0;pos<list.size();pos++)ix_add_at(m,entry.first,list,pos);
+}
+return true;
+}
+bool map_index_enabled(const string& mapName){
+GameMapData* m=ix_map(mapName);
+return m!=nullptr&&m->index!=nullptr;
+}
+/* Bucket entries plus big slots of the index, 0 without one: its size, for
+   benchmarks and budgets. */
+int map_index_entries(const string& mapName){
+GameMapData* m=ix_map(mapName);
+if(m==nullptr||!m->index)return 0;
+const CellIndex* ix=m->index.get();
+long long n=ix->all.entries+ix->stairs.entries+(long long)ix->all.big.size()+(long long)ix->stairs.big.size()+(long long)ix->irregular.size();
+return n>INT_MAX?INT_MAX:(int)n;
+}
+/* map_get_top_tile_at and map_is_top_wall_at in one call, through the index
+   when the map has one: the top type, "" and false for none. */
+string map_index_top_at(const string& mapName,float x,float y,float z,bool& wall){
+wall=false;
+GameMapData* m=ix_map(mapName);
+if(m==nullptr)return "";
+const MapObject* t=ix_top(m,x,y,z);
+if(t==nullptr)return "";
+wall=t->is_wall;
+return t->type;
+}
+/* map_is_stair, through the index when the map has one. */
+bool map_index_is_stair(const string& mapName,float x,float y,float z){
+GameMapData* m=ix_map(mapName);
+return m!=nullptr&&ix_stair(m,x,y,z);
+}
+static bool layer_before(const WorldLayer& a,const WorldLayer& b){
+if(a.rank!=b.rank)return a.rank<b.rank;
+if(a.sub!=b.sub)return a.sub<b.sub;
+return a.m->name<b.m->name;
+}
+/* Puts the map into world at rank (ties by sub, then by map name; a higher
+   one wins), with the box its objects lie in; a map is in one world at most, so
+   joining again moves or re-ranks it. False when the map does not exist. */
+bool map_layer_join(const string& mapName,const string& world,int rank,int sub,float minx,float maxx,float miny,float maxy,float minz,float maxz){
+GameMapData* m=ix_map(mapName);
+if(m==nullptr)return false;
+world_leave(m);
+WorldLayer L={m,rank,sub,minx,maxx,miny,maxy,minz,maxz};
+vector<WorldLayer>& v=g_worlds[world].layers;
+size_t i=v.size();
+while(i>0&&layer_before(L,v[i-1]))i--;
+v.insert(v.begin()+i,L);
+m->in_world=true;
+m->layer_world=world;
+return true;
+}
+void map_layer_leave(const string& mapName){
+GameMapData* m=ix_map(mapName);
+if(m!=nullptr)world_leave(m);
+}
+void map_world_pass(const string& world,const string& pass_type,const string& fallback_prefix){
+LayerWorld& w=g_worlds[world];
+w.pass_type=pass_type;
+w.fallback_prefix=fallback_prefix;
+}
+/* Takes every map out of world (the maps stay) and forgets its pass marks. */
+void map_world_clear(const string& world){
+auto it=g_worlds.find(world);
+if(it==g_worlds.end())return;
+for(WorldLayer& L:it->second.layers){
+L.m->in_world=false;
+L.m->layer_world.clear();
+}
+g_worlds.erase(it);
+}
+int map_world_layer_count(const string& world){
+auto it=g_worlds.find(world);
+return(it==g_worlds.end())?0:(int)it->second.layers.size();
+}
+static inline bool layer_holds(const WorldLayer& L,float x,float y,float z){
+return x>=L.min_x&&x<=L.max_x&&y>=L.min_y&&y<=L.max_y&&z>=L.min_z&&z<=L.max_z;
+}
+/* The object answering the point by the rank rule, null for none; sill is the
+   first fallback-prefixed object passed on the way down, null for none. */
+static const MapObject* world_top(const LayerWorld& w,float x,float y,float z,const MapObject*& sill){
+sill=nullptr;
+const string& pass=w.pass_type;
+const string& pre=w.fallback_prefix;
+for(size_t i=w.layers.size();i>0;i--){
+const WorldLayer& L=w.layers[i-1];
+if(!layer_holds(L,x,y,z))continue;
+const MapObject* t=ix_top(L.m,x,y,z);
+if(t==nullptr)continue;
+if(!pass.empty()&&t->type==pass)continue;
+if(!pre.empty()&&t->type.size()>pre.size()&&t->type.compare(0,pre.size(),pre)==0){
+if(sill==nullptr)sill=t;
+continue;
+}
+return t;
+}
+return nullptr;
+}
+/* The world's type at the point and whether it is a wall: "" and false for
+   none, a fallback's rest (never a wall) when only one answered. */
+string map_world_top_at(const string& world,float x,float y,float z,bool& wall){
+wall=false;
+auto it=g_worlds.find(world);
+if(it==g_worlds.end())return "";
+const MapObject* sill;
+const MapObject* t=world_top(it->second,x,y,z,sill);
+if(t!=nullptr){
+wall=t->is_wall;
+return t->type;
+}
+if(sill!=nullptr)return sill->type.substr(it->second.fallback_prefix.size());
+return "";
+}
+/* map_world_top_at without the type: 0 nothing, 1 a floor (no wall, a fallback
+   included), 2 a wall. No string leaves the plugin. */
+int map_world_cell_at(const string& world,float x,float y,float z){
+auto it=g_worlds.find(world);
+if(it==g_worlds.end())return 0;
+const MapObject* sill;
+const MapObject* t=world_top(it->second,x,y,z,sill);
+if(t!=nullptr)return t->is_wall?2:1;
+return sill!=nullptr?1:0;
+}
+/* Whether any map of the world whose box holds the point has a stair there
+   (map_is_stair per map, whatever wins the cell). */
+bool map_world_stair_at(const string& world,float x,float y,float z){
+auto it=g_worlds.find(world);
+if(it==g_worlds.end())return false;
+const vector<WorldLayer>& v=it->second.layers;
+for(size_t i=v.size();i>0;i--){
+const WorldLayer& L=v[i-1];
+if(layer_holds(L,x,y,z)&&ix_stair(L.m,x,y,z))return true;
+}
+return false;
+}
+/* map_get_zone_at of the highest-ranked map whose box holds the point and
+   that answers with a text. */
+string map_world_zone_at(const string& world,float x,float y,float z){
+auto it=g_worlds.find(world);
+if(it==g_worlds.end())return "";
+const vector<WorldLayer>& v=it->second.layers;
+for(size_t i=v.size();i>0;i--){
+const WorldLayer& L=v[i-1];
+if(!layer_holds(L,x,y,z))continue;
+GameMapData* m=L.m;
+const string* text=nullptr;
+for(auto zt=m->zones.rbegin();zt!=m->zones.rend()&&text==nullptr;++zt){
+const auto& zoneList=zt->second;
+for(int k=(int)zoneList.size()-1;k>=0;k--){
+const auto& z_obj=zoneList[k];
+if(x>=z_obj.min_x&&x<=z_obj.max_x&&y>=z_obj.min_y&&y<=z_obj.max_y&&z>=z_obj.min_z&&z<=z_obj.max_z){
+text=&z_obj.text;
+break;
+}
+}
+}
+if(text!=nullptr&&!text->empty())return *text;
+}
+return "";
+}
+/* array<string>, looked up once (plugin_main, or the first call should the
+   engine not know it yet then): map_world_fx_at is on a game's audio path. */
+static asITypeInfo* g_string_array_type=nullptr;
+static asITypeInfo* string_array_type(){
+if(g_string_array_type==nullptr)g_string_array_type=asGetActiveContext()->GetEngine()->GetTypeInfoByDecl("array<string>");
+return g_string_array_type;
+}
+/* map_get_fx_list_from_location of every map whose box holds the point, the
+   lowest-ranked first, as one list. */
+CScriptArray* map_world_fx_at(const string& world,float x,float y,float z){
+asITypeInfo* arrayType=string_array_type();
+vector<const MapFX*> found;
+auto it=g_worlds.find(world);
+if(it!=g_worlds.end()){
+for(const WorldLayer& L:it->second.layers){
+if(!layer_holds(L,x,y,z))continue;
+for(auto const&[id,fx]:L.m->effects){
+if(x>=fx.min_x&&x<=fx.max_x&&y>=fx.min_y&&y<=fx.max_y&&z>=fx.min_z&&z<=fx.max_z)found.push_back(&fx);
+}
+}
+}
+CScriptArray* arr=CScriptArray::Create(arrayType,(asUINT)found.size());
+for(asUINT i=0;i<found.size();i++){
+((string*)(arr->At(i)))->assign(found[i]->fx_type+":"+found[i]->params);
+}
+return arr;
+}
+/* The world's maps in rank order, the lowest first. */
+CScriptArray* map_world_layers(const string& world){
+asITypeInfo* arrayType=string_array_type();
+auto it=g_worlds.find(world);
+asUINT n=(it==g_worlds.end())?0:(asUINT)it->second.layers.size();
+CScriptArray* arr=CScriptArray::Create(arrayType,n);
+for(asUINT i=0;i<n;i++){
+((string*)(arr->At(i)))->assign(it->second.layers[i].m->name);
+}
+return arr;
+}
+
+// Generic wrappers: AngelScript native calling convention on Linux cannot
+// return value types (vector3/climate_info) by value, so these registrations
+// must go through asCALL_GENERIC on every platform.
+static void map_get_min_value_generic(asIScriptGeneric* gen){MapVector3 v=map_get_min_value(*(string*)gen->GetArgObject(0));gen->SetReturnObject(&v);}
+static void map_get_max_value_generic(asIScriptGeneric* gen){MapVector3 v=map_get_max_value(*(string*)gen->GetArgObject(0));gen->SetReturnObject(&v);}
+static void map_get_escape_coords_generic(asIScriptGeneric* gen){MapVector3 v=map_get_escape_coords(*(string*)gen->GetArgObject(0),gen->GetArgFloat(1),gen->GetArgFloat(2),gen->GetArgFloat(3),gen->GetArgDWord(4));gen->SetReturnObject(&v);}
+static void map_query_climate_generic(asIScriptGeneric* gen){ClimateInfo v=map_query_climate(*(string*)gen->GetArgObject(0),gen->GetArgFloat(1),gen->GetArgFloat(2),gen->GetArgFloat(3),gen->GetArgDouble(4));gen->SetReturnObject(&v);}
 plugin_main(nvgt_plugin_shared* shared){
 prepare_plugin(shared);
 CScriptArray::SetMemoryFunctions(std::malloc, std::free);
@@ -1632,8 +2289,8 @@ shared->script_engine->RegisterGlobalFunction("void map_set_hours(string map, in
 shared->script_engine->RegisterGlobalFunction("int map_get_open_hour(string map)",asFUNCTION(map_get_open_hour),asCALL_CDECL);
 shared->script_engine->RegisterGlobalFunction("int map_get_close_hour(string map)",asFUNCTION(map_get_close_hour),asCALL_CDECL);
 shared->script_engine->RegisterGlobalFunction("string map_get_all_map_names(string delimiter=\"|\")",asFUNCTION(map_get_all_map_names),asCALL_CDECL);
-shared->script_engine->RegisterGlobalFunction("vector3 map_get_min_value(string map)",asFUNCTION(map_get_min_value),asCALL_CDECL);
-shared->script_engine->RegisterGlobalFunction("vector3 map_get_max_value(string map)",asFUNCTION(map_get_max_value),asCALL_CDECL);
+shared->script_engine->RegisterGlobalFunction("vector3 map_get_min_value(string map)",asFUNCTION(map_get_min_value_generic),asCALL_GENERIC);
+shared->script_engine->RegisterGlobalFunction("vector3 map_get_max_value(string map)",asFUNCTION(map_get_max_value_generic),asCALL_GENERIC);
 shared->script_engine->RegisterGlobalFunction("void map_add_tile(string map, float minx, float maxx, float miny, float maxy, float minz, float maxz, string type, int id, bool trackable=false, bool stair=true)",asFUNCTION(map_add_tile),asCALL_CDECL);
 shared->script_engine->RegisterGlobalFunction("void map_add_wall(string map, float minx, float maxx, float miny, float maxy, float minz, float maxz, string type, int id)",asFUNCTION(map_add_wall),asCALL_CDECL);
 shared->script_engine->RegisterGlobalFunction("void map_remove_tile_from_id(string map, int id)",asFUNCTION(map_remove_tile_from_id),asCALL_CDECL);
@@ -1667,7 +2324,7 @@ shared->script_engine->RegisterGlobalFunction("void map_add_climate(string map, 
 shared->script_engine->RegisterGlobalFunction("void map_remove_climate(string map, int id)",asFUNCTION(map_remove_climate),asCALL_CDECL);
 shared->script_engine->RegisterGlobalFunction("string map_get_climate_at(string map, float x, float y, float z)",asFUNCTION(map_get_climate_at),asCALL_CDECL);
 shared->script_engine->RegisterGlobalFunction("bool map_is_interior(string map, float x, float y, float z)",asFUNCTION(map_is_interior),asCALL_CDECL);
-shared->script_engine->RegisterGlobalFunction("climate_info map_query_climate(string map, float x, float y, float z, double current_time)",asFUNCTION(map_query_climate),asCALL_CDECL);
+shared->script_engine->RegisterGlobalFunction("climate_info map_query_climate(string map, float x, float y, float z, double current_time)",asFUNCTION(map_query_climate_generic),asCALL_GENERIC);
 shared->script_engine->RegisterGlobalFunction("void map_clear_climates(string map)",asFUNCTION(map_clear_climates),asCALL_CDECL);
 shared->script_engine->RegisterGlobalFunction("string map_find_path(string map, int sx, int sy, int sz, int ex, int ey, int ez, string rules, int limit=15000, bool partial=false, bool top_wins=false)",asFUNCTION(map_find_path),asCALL_CDECL);
 shared->script_engine->RegisterGlobalFunction("void map_add_effect(string map, int id, float minx, float maxx, float miny, float maxy, float minz, float maxz, string type, string params)",asFUNCTION(map_add_effect),asCALL_CDECL);
@@ -1701,7 +2358,24 @@ shared->script_engine->RegisterGlobalFunction("float map_get_min_y(string map)",
 shared->script_engine->RegisterGlobalFunction("float map_get_max_y(string map)",asFUNCTION(map_get_max_y),asCALL_CDECL);
 shared->script_engine->RegisterGlobalFunction("float map_get_min_z(string map)",asFUNCTION(map_get_min_z),asCALL_CDECL);
 shared->script_engine->RegisterGlobalFunction("float map_get_max_z(string map)",asFUNCTION(map_get_max_z),asCALL_CDECL);
-shared->script_engine->RegisterGlobalFunction("vector3 map_get_escape_coords(string map, float px, float py, float pz, int max_radius=20)",asFUNCTION(map_get_escape_coords),asCALL_CDECL);
+shared->script_engine->RegisterGlobalFunction("vector3 map_get_escape_coords(string map, float px, float py, float pz, int max_radius=20)",asFUNCTION(map_get_escape_coords_generic),asCALL_GENERIC);
 shared->script_engine->RegisterGlobalFunction("bool map_exists(string map)",asFUNCTION(map_exists),asCALL_CDECL);
+shared->script_engine->RegisterGlobalFunction("bool map_index_enable(const string &in map)",asFUNCTION(map_index_enable),asCALL_CDECL);
+shared->script_engine->RegisterGlobalFunction("bool map_index_enabled(const string &in map)",asFUNCTION(map_index_enabled),asCALL_CDECL);
+shared->script_engine->RegisterGlobalFunction("int map_index_entries(const string &in map)",asFUNCTION(map_index_entries),asCALL_CDECL);
+shared->script_engine->RegisterGlobalFunction("string map_index_top_at(const string &in map, float x, float y, float z, bool &out wall)",asFUNCTION(map_index_top_at),asCALL_CDECL);
+shared->script_engine->RegisterGlobalFunction("bool map_index_is_stair(const string &in map, float x, float y, float z)",asFUNCTION(map_index_is_stair),asCALL_CDECL);
+shared->script_engine->RegisterGlobalFunction("bool map_layer_join(const string &in map, const string &in world, int rank, int sub, float minx, float maxx, float miny, float maxy, float minz, float maxz)",asFUNCTION(map_layer_join),asCALL_CDECL);
+shared->script_engine->RegisterGlobalFunction("void map_layer_leave(const string &in map)",asFUNCTION(map_layer_leave),asCALL_CDECL);
+shared->script_engine->RegisterGlobalFunction("void map_world_pass(const string &in world, const string &in pass_type, const string &in fallback_prefix)",asFUNCTION(map_world_pass),asCALL_CDECL);
+shared->script_engine->RegisterGlobalFunction("void map_world_clear(const string &in world)",asFUNCTION(map_world_clear),asCALL_CDECL);
+shared->script_engine->RegisterGlobalFunction("int map_world_layer_count(const string &in world)",asFUNCTION(map_world_layer_count),asCALL_CDECL);
+shared->script_engine->RegisterGlobalFunction("string[]@ map_world_layers(const string &in world)",asFUNCTION(map_world_layers),asCALL_CDECL);
+shared->script_engine->RegisterGlobalFunction("string map_world_top_at(const string &in world, float x, float y, float z, bool &out wall)",asFUNCTION(map_world_top_at),asCALL_CDECL);
+shared->script_engine->RegisterGlobalFunction("int map_world_cell_at(const string &in world, float x, float y, float z)",asFUNCTION(map_world_cell_at),asCALL_CDECL);
+shared->script_engine->RegisterGlobalFunction("bool map_world_stair_at(const string &in world, float x, float y, float z)",asFUNCTION(map_world_stair_at),asCALL_CDECL);
+shared->script_engine->RegisterGlobalFunction("string map_world_zone_at(const string &in world, float x, float y, float z)",asFUNCTION(map_world_zone_at),asCALL_CDECL);
+shared->script_engine->RegisterGlobalFunction("string[]@ map_world_fx_at(const string &in world, float x, float y, float z)",asFUNCTION(map_world_fx_at),asCALL_CDECL);
+g_string_array_type=shared->script_engine->GetTypeInfoByDecl("array<string>");
 return true;
 }

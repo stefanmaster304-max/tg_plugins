@@ -1,0 +1,442 @@
+// Tests the map_system cell index and layer worlds (map_index_*, map_layer_*, map_world_*): every answer is held against the legacy
+// functions on the same maps (map_get_top_tile_at, map_is_top_wall_at, map_is_stair, map_get_zone_at, map_get_fx_list_from_location),
+// over random boxes under shared and banded ids, removals and re-adds by id, objects the legacy chunks list irregularly (outside the
+// x limits, cut off at the chunk loop cap), fractional and boundary points, an index made before and after the objects, and worlds of
+// several maps by rank with pass and fallback marks. Run with: C:\nvgt\nvgt.exe test_map_system_index.nvgt
+// Exit code 0 and "all N checks passed" when everything passes; every failure prints "FAIL: <name>".
+#pragma plugin map_system
+
+uint checks_run=0,checks_failed=0;
+void check(const string&in name,bool ok)
+{
+checks_run++;
+if(ok)return;
+checks_failed++;
+println("FAIL: "+name);
+}
+// A random box inside 0..size on x and y and 0..zsize on z, mostly small, some long, some huge.
+void random_box(int size,int zsize,float[]@ b)
+{
+int kind=random(0,9);
+int w=kind<6 ? random(0,6) : (kind<9 ? random(0,size/2) : size);
+int d=kind<6 ? random(0,6) : (kind<9 ? random(0,size/2) : size);
+int h=kind<7 ? random(0,3) : random(0,zsize);
+int x=random(0,size),y=random(0,size),z=random(0,zsize);
+b.resize(6);
+b[0]=x;b[1]=x+w;b[2]=y;b[3]=y+d;b[4]=z;b[5]=z+h;
+}
+// One random object under id: a tile (a stair or not) or a wall, with a type naming it so every object is told apart.
+uint serial=0;
+void random_object(const string&in map,int id,int size,int zsize)
+{
+float[] b;
+random_box(size,zsize,b);
+serial++;
+if(random(0,3)==0)map_add_wall(map,b[0],b[1],b[2],b[3],b[4],b[5],"w"+serial,id);
+else map_add_tile(map,b[0],b[1],b[2],b[3],b[4],b[5],"t"+serial,id,false,random(0,4)==0);
+}
+// The index against the legacy functions at one point; what differs is counted under what.
+uint diffs=0,filled=0,walls=0,stairs=0;
+string first_diff;
+void compare_point(const string&in map,float x,float y,float z,const string&in what)
+{
+bool w;
+string t=map_index_top_at(map,x,y,z,w);
+string lt=map_get_top_tile_at(map,x,y,z);
+bool lw=map_is_top_wall_at(map,x,y,z);
+bool s=map_index_is_stair(map,x,y,z),ls=map_is_stair(map,x,y,z);
+if(lt!="")filled++;
+if(lw)walls++;
+if(ls)stairs++;
+if(t==lt&&w==lw&&s==ls)return;
+diffs++;
+if(first_diff=="")first_diff=what+" at "+x+","+y+","+z+": index "+t+"/"+w+"/"+s+", legacy "+lt+"/"+lw+"/"+ls;
+}
+// Random integer cells, fractional points and points just outside the area.
+void compare_many(const string&in map,int size,int zsize,uint n,const string&in what)
+{
+for(uint i=0;i<n;i++)
+{
+float x=random(-2,size+2),y=random(-2,size+2),z=random(-2,zsize+2);
+if(i%4==1){x+=0.5;y+=0.25;}
+else if(i%4==2){x-=0.001;z+=0.999;}
+compare_point(map,x,y,z,what);
+}
+}
+// A map of random objects: shared -1 lines (in order), banded ids with several objects each, some ids removed and added again.
+void fill_random(const string&in map,int size,int zsize,uint statics,uint banded)
+{
+for(uint i=0;i<statics;i++)random_object(map,-1,size,zsize);
+for(uint i=0;i<banded;i++)
+{
+int id=100+random(0,banded/2);
+uint parts=random(1,3);
+for(uint p=0;p<parts;p++)random_object(map,id,size,zsize);
+}
+}
+void test_parity()
+{
+// The index made after the objects, then kept through removals and re-adds.
+for(uint round=0;round<6;round++)
+{
+string map="ix_after"+round;
+map_create(map);
+int size=round<3 ? 64 : 600,zsize=round<3 ? 16 : 120;
+fill_random(map,size,zsize,round<3 ? 150 : 900,60);
+check("index made on an existing map",map_index_enable(map)&&map_index_enabled(map)&&map_index_entries(map)>0);
+compare_many(map,size,zsize,6000,"after "+round);
+for(uint k=0;k<20;k++)
+{
+int id=100+random(0,30);
+map_remove_tile_from_id(map,id);
+if(random(0,1)==0)
+{
+for(uint p=0;p<uint(random(1,3));p++)random_object(map,id,size,zsize);
+}
+}
+compare_many(map,size,zsize,6000,"after edits "+round);
+map_remove_tile_from_id(map,-1);
+compare_many(map,size,zsize,3000,"after the -1 lines went "+round);
+map_delete(map);
+}
+// The index made first, every object added under it.
+string map="ix_before";
+map_create(map);
+check("index made on an empty map",map_index_enable(map)&&map_index_entries(map)==0);
+fill_random(map,200,40,500,80);
+compare_many(map,200,40,8000,"before");
+// A door kept by id: toggled many times between a wall box and gap tiles, as tw does.
+for(uint k=0;k<50;k++)
+{
+map_remove_tile_from_id(map,5000);
+if(k%2==0)map_add_wall(map,10,12,10,10,0,3,"door",5000);
+else
+{
+map_add_tile(map,10,12,10,10,0,0,"gap floor",5000,false,false);
+map_add_tile(map,10,12,10,10,1,3,"gap",5000,false,false);
+}
+}
+compare_many(map,200,40,4000,"door toggles");
+for(int x=9;x<=13;x++)for(int z=-1;z<=4;z++)compare_point(map,x,10,z,"door cells");
+map_delete(map);
+check("the random points meet floors, walls and stairs ("+filled+", "+walls+", "+stairs+")",filled>10000&&walls>3000&&stairs>1000);
+check("index parity on random maps",diffs==0);
+if(diffs>0)println("  "+diffs+" differences, first: "+first_diff);
+}
+// Objects the legacy chunks list irregularly: such an object is seen only where its id is listed, by itself or another object of its id.
+void test_irregular()
+{
+diffs=0;
+first_diff="";
+string map="ix_irregular";
+map_create(map);
+map_index_enable(map);
+// Outside the x limits: never registered, so alone it is never seen; with a registered sibling under its id it is seen in that sibling's chunks.
+map_add_tile(map,-1000001,5,0,5,0,0,"far alone",7,false,true);
+map_add_tile(map,-1000001,5,20,25,0,0,"far sib",8,false,true);
+map_add_tile(map,0,1,20,21,0,0,"near sib",8,false,false);
+map_add_tile(map,0,2,40,42,0,0,"under",-1,false,false);
+map_add_tile(map,-1000001,9,40,42,0,0,"far over",9,false,false);
+check("an unregistered object alone is never seen",map_index_top_at(map,3,3,0,dummy_wall)==""&&map_get_top_tile_at(map,3,3,0)=="");
+for(int x=-40;x<=40;x+=3)for(int y=-2;y<=45;y+=2)compare_point(map,x,y,0,"limits");
+for(int x=-300;x<=300;x+=17)compare_point(map,x,21,0,"limits sibling");
+// Cut off at the loop cap: a box over more than 100000 chunks of its frame.
+map_add_wall(map,0,400000,0,400000,0,400000,"huge",11);
+map_add_tile(map,0,5,0,5,1,1,"small",-1,false,false);
+for(uint i=0;i<3000;i++)compare_point(map,random(0,400000),random(0,400000),random(0,400000),"cut off");
+for(uint i=0;i<500;i++)compare_point(map,random(0,8),random(0,8),random(0,3),"cut off near");
+compare_point(map,399999,399999,399999,"cut off corner");
+map_remove_tile_from_id(map,11);
+for(uint i=0;i<500;i++)compare_point(map,random(0,400000),random(0,400000),random(0,400000),"cut off removed");
+// Coordinates outside the limits, fractional bounds and inverted boxes.
+map_add_tile(map,0.5,1.5,0.5,1.5,0.25,0.75,"fraction",-1,false,true);
+map_add_tile(map,9,3,9,3,0,0,"inverted",-1,false,true);
+float[] xs={-1000000.5,-1000000,1000000,1000000.5,0.5,1.5,1.5001,0.4999,3,9};
+for(uint i=0;i<xs.length();i++)for(uint j=0;j<xs.length();j++)compare_point(map,xs[i],xs[j],0.5,"bounds");
+map_delete(map);
+check("irregular objects answer as the legacy chunks list them",diffs==0);
+if(diffs>0)println("  "+diffs+" differences, first: "+first_diff);
+}
+bool dummy_wall;
+// The rank rule of a world, written out in script over the legacy functions: the reference map_world_* is held to.
+string ref_top(string[]@ maps,float[]@ boxes,float x,float y,float z,bool&out wall,const string&in pass,const string&in prefix)
+{
+string sill="";
+wall=false;
+for(int i=int(maps.length())-1;i>=0;i--)
+{
+uint b=uint(i)*6;
+if(x<boxes[b]||x>boxes[b+1]||y<boxes[b+2]||y>boxes[b+3]||z<boxes[b+4]||z>boxes[b+5])continue;
+string t=map_get_top_tile_at(maps[i],x,y,z);
+if(t==""||(pass!=""&&t==pass))continue;
+if(prefix!=""&&t.length()>prefix.length()&&t.substr(0,prefix.length())==prefix)
+{
+if(sill=="")sill=t.substr(prefix.length());
+continue;
+}
+wall=map_is_top_wall_at(maps[i],x,y,z);
+return t;
+}
+return sill;
+}
+string joined(string[]@ list)
+{
+string s;
+for(uint i=0;i<list.length();i++)s+=(i==0 ? "" : "|")+list[i];
+return s;
+}
+void test_worlds()
+{
+diffs=0;
+first_diff="";
+// Five maps joined out of rank order, ranks with a tie broken by sub and then by name; each has its own box.
+string[] names={"w/e","w/a","w/c","w/b","w/d"};
+int[] ranks={3,1,2,2,2};
+int[] subs={0,0,5,5,1};
+// The order the tie rules give, lowest first.
+string[] order={"w/a","w/d","w/b","w/c","w/e"};
+for(uint i=0;i<names.length();i++)
+{
+map_create(names[i]);
+if(i%2==0)map_index_enable(names[i]);
+fill_random(names[i],80,20,120,10);
+map_add_tile(names[i],0,80,0,80,0,0,"floor"+i,-1,false,false);
+// Pass and fallback marks under their own ids, as an open door's gaps and sill.
+map_add_tile(names[i],random(0,70),random(0,70),random(0,70),random(0,70),0,5,"pass",1000+i,false,false);
+map_add_tile(names[i],random(0,70),random(0,70),random(0,70),random(0,70),0,0,"fb:sill"+i,2000+i,false,false);
+map_add_zone(names[i],0,40,0,40,0,20,-1,"zone"+i,false);
+map_add_effect(names[i],-1,10,30,10,30,0,20,"fx"+i,"p");
+}
+for(uint i=0;i<names.length();i++)
+{
+int lo=int(i)*5;
+check("join "+names[i],map_layer_join(names[i],"w",ranks[i],subs[i],lo,80,0,80-lo,-1,21));
+}
+check("a missing map does not join",!map_layer_join("w/none","w",9,0,0,1,0,1,0,1)&&map_world_layer_count("w")==5);
+check("rank order with ties by sub then name",joined(map_world_layers("w"))==joined(order));
+map_world_pass("w","pass","fb:");
+string[] maps;
+float[] boxes;
+for(uint i=0;i<order.length();i++)
+{
+maps.insert_last(order[i]);
+int k=names.find(order[i]);
+int lo=k*5;
+boxes.insert_last(lo);boxes.insert_last(80);boxes.insert_last(0);boxes.insert_last(80-lo);boxes.insert_last(-1);boxes.insert_last(21);
+}
+for(uint n=0;n<20000;n++)
+{
+float x=random(-2,82),y=random(-2,82),z=random(-2,22);
+if(n%3==1)x+=0.5;
+bool w,rw;
+string t=map_world_top_at("w",x,y,z,w);
+string rt=ref_top(maps,boxes,x,y,z,rw,"pass","fb:");
+int cell=map_world_cell_at("w",x,y,z);
+int rcell=rt=="" ? 0 : (rw ? 2 : 1);
+bool st=map_world_stair_at("w",x,y,z),rst=false;
+string zn=map_world_zone_at("w",x,y,z),rzn="";
+string[] rfx;
+for(int i=int(maps.length())-1;i>=0;i--)
+{
+uint b=uint(i)*6;
+if(x<boxes[b]||x>boxes[b+1]||y<boxes[b+2]||y>boxes[b+3]||z<boxes[b+4]||z>boxes[b+5])continue;
+if(map_is_stair(maps[i],x,y,z))rst=true;
+if(rzn=="")rzn=map_get_zone_at(maps[i],x,y,z);
+}
+for(uint i=0;i<maps.length();i++)
+{
+uint b=i*6;
+if(x<boxes[b]||x>boxes[b+1]||y<boxes[b+2]||y>boxes[b+3]||z<boxes[b+4]||z>boxes[b+5])continue;
+string[]@ fx=map_get_fx_list_from_location(maps[i],x,y,z);
+for(uint k=0;k<fx.length();k++)rfx.insert_last(fx[k]);
+}
+string fx=joined(map_world_fx_at("w",x,y,z));
+if(t==rt&&w==rw&&cell==rcell&&st==rst&&zn==rzn&&fx==joined(rfx))continue;
+diffs++;
+if(first_diff=="")first_diff=x+","+y+","+z+": world "+t+"/"+w+"/"+cell+"/"+st+"/"+zn+"/"+fx+", reference "+rt+"/"+rw+"/"+rcell+"/"+rst+"/"+rzn+"/"+joined(rfx);
+}
+check("a world answers by the rank rule (top, wall, cell, stair, zone, effects)",diffs==0);
+if(diffs>0)println("  "+diffs+" differences, first: "+first_diff);
+// A fallback answers only when nothing below does, and never as a wall.
+map_create("v/low");
+map_create("v/high");
+map_add_tile("v/high",0,0,0,0,0,0,"fb:grass",5,false,false);
+map_add_tile("v/high",1,1,0,0,0,0,"pass",5,false,false);
+map_add_wall("v/low",1,1,0,0,0,0,"stone",-1);
+map_layer_join("v/low","v",1,0,0,9,0,9,0,9);
+map_layer_join("v/high","v",2,0,0,9,0,9,0,9);
+map_world_pass("v","pass","fb:");
+bool w;
+check("a fallback over nothing is its rest, no wall",map_world_top_at("v",0,0,0,w)=="grass"&&!w&&map_world_cell_at("v",0,0,0)==1);
+check("a pass mark shows what is below",map_world_top_at("v",1,0,0,w)=="stone"&&w&&map_world_cell_at("v",1,0,0)==2);
+map_add_tile("v/low",0,0,0,0,0,0,"sand",-1,false,false);
+check("a fallback over a floor shows the floor",map_world_top_at("v",0,0,0,w)=="sand"&&!w);
+map_world_pass("v","","");
+check("with the marks off they are plain types",map_world_top_at("v",0,0,0,w)=="fb:grass"&&map_world_top_at("v",1,0,0,w)=="pass");
+// Joining again re-ranks; leaving, deleting and resetting take a map out; a missing world answers nothing.
+map_layer_join("v/low","v",3,0,0,9,0,9,0,9);
+check("joining again re-ranks",joined(map_world_layers("v"))=="v/high|v/low"&&map_world_top_at("v",1,0,0,w)=="stone");
+map_layer_join("v/low","u",1,0,0,9,0,9,0,9);
+check("joining another world moves the map",joined(map_world_layers("v"))=="v/high"&&joined(map_world_layers("u"))=="v/low");
+map_layer_leave("v/low");
+check("leave",map_world_layer_count("u")==0);
+map_layer_join("v/low","v",1,0,0,9,0,9,0,9);
+map_delete("v/low");
+check("a deleted map leaves its world",joined(map_world_layers("v"))=="v/high");
+check("a missing world answers nothing",map_world_top_at("none",0,0,0,w)==""&&!w&&map_world_cell_at("none",0,0,0)==0&&!map_world_stair_at("none",0,0,0)&&map_world_zone_at("none",0,0,0)==""&&map_world_fx_at("none",0,0,0).length()==0&&map_world_layer_count("none")==0);
+map_world_clear("v");
+check("clear empties the world and keeps the maps",map_world_layer_count("v")==0&&map_exists("v/high"));
+map_layer_join("v/high","v",1,0,0,9,0,9,0,9);
+map_reset_system();
+check("a reset empties every world",map_world_layer_count("v")==0&&map_world_layer_count("w")==0&&!map_exists("w/a"));
+}
+// The legacy functions answer as before on an indexed map (the index only listens).
+void test_legacy_untouched()
+{
+map_create("lg");
+map_add_tile("lg",0,10,0,10,0,0,"grass",1,false,true);
+map_add_wall("lg",5,5,0,10,0,3,"brick",2);
+string before=map_get_tile_at("lg",5,5,0)+map_get_top_tile_at("lg",5,5,0)+map_is_wall_at("lg",5,5,0)+map_is_stair("lg",2,2,0)+map_get_tile_index_from_id("lg",2)+map_find_path("lg",0,0,0,9,9,0,"default:1",1000,false,true);
+map_index_enable("lg");
+string after=map_get_tile_at("lg",5,5,0)+map_get_top_tile_at("lg",5,5,0)+map_is_wall_at("lg",5,5,0)+map_is_stair("lg",2,2,0)+map_get_tile_index_from_id("lg",2)+map_find_path("lg",0,0,0,9,9,0,"default:1",1000,false,true);
+check("legacy answers unchanged by the index",before==after&&before!="");
+check("a flipped wall reads the same through the index",map_set_wall_by_id("lg",2,false)&&map_index_top_at("lg",5,5,0,dummy_wall)=="brick"&&!dummy_wall&&!map_is_top_wall_at("lg",5,5,0));
+check("missing maps answer nothing",!map_index_enable("none")&&!map_index_enabled("none")&&map_index_entries("none")==0&&map_index_top_at("none",0,0,0,dummy_wall)==""&&!map_index_is_stair("none",0,0,0));
+map_delete("lg");
+}
+// Microseconds per legacy map_get_tile_at at one point, the best of 5 rounds.
+double legacy_cost(const string&in map,float x,float y,float z)
+{
+double best=0;
+for(uint r=0;r<5;r++)
+{
+uint64 t=microticks();
+for(uint i=0;i<5000;i++)map_get_tile_at(map,x,y,z);
+double c=double(microticks()-t)/5000.0;
+if(best==0||c<best)best=c;
+}
+return best;
+}
+// Every legacy answer at a point, joined: what two maps holding the same objects must agree on.
+string legacy_answers(const string&in map,float x,float y,float z)
+{
+vector3 e=map_get_escape_coords(map,x,y,z,6);
+return map_get_tile_at(map,x,y,z)+"|"+map_get_top_tile_at(map,x,y,z)+"|"+map_is_top_wall_at(map,x,y,z)+"|"+map_is_wall_at(map,x,y,z)+"|"+map_is_wall_at(map,x,y,z,true)+"|"+map_is_stair(map,x,y,z)+"|"+e.x+","+e.y+","+e.z;
+}
+// The frame_index fix: a removal takes out exactly what its registration listed, so toggling an id leaves no chunk entry behind.
+void test_unregister()
+{
+// The review's probe: one door id toggled 20000 times in one chunk; the legacy lookup beside it must stay as it was.
+map_create("tg_toggle");
+map_add_tile("tg_toggle",0,31,0,31,0,0,"floor",-1,false,false);
+double before=legacy_cost("tg_toggle",20,10,1);
+for(uint k=0;k<20000;k++)
+{
+map_remove_tile_from_id("tg_toggle",5000);
+if(k%2==0)map_add_wall("tg_toggle",10,12,10,10,0,3,"door",5000);
+else map_add_tile("tg_toggle",10,12,10,10,1,3,"gap",5000,false,false);
+}
+double after=legacy_cost("tg_toggle",20,10,1);
+check("20000 toggles keep the legacy lookup flat ("+before+" -> "+after+" us)",after<before*2+0.3);
+map_delete("tg_toggle");
+// tg-style regular objects: a map whose ids were removed and added again many times answers every legacy query as a map given
+// only the objects left, in the order they were last added (the chunks hold the same ids in the same order).
+map_create("tg_churn");
+string[] final_types;
+float[] final_boxes;
+int[] final_ids;
+bool[] final_walls;
+for(uint round=0;round<40;round++)
+{
+for(int id=1;id<=30;id++)
+{
+if(random(0,2)!=0)continue;
+map_remove_tile_from_id("tg_churn",id);
+int at=final_ids.find(id);
+while(at>=0)
+{
+for(uint q=0;q<6;q++)final_boxes.remove_at(uint(at)*6);
+final_types.remove_at(at);
+final_ids.remove_at(at);
+final_walls.remove_at(at);
+at=final_ids.find(id);
+}
+uint parts=random(1,2);
+for(uint p=0;p<parts;p++)
+{
+float[] b;
+random_box(120,30,b);
+bool wall=random(0,2)==0;
+string type=(wall ? "w" : "t")+id+"_"+round+"_"+p;
+if(wall)map_add_wall("tg_churn",b[0],b[1],b[2],b[3],b[4],b[5],type,id);
+else map_add_tile("tg_churn",b[0],b[1],b[2],b[3],b[4],b[5],type,id,false,p==1);
+for(uint q=0;q<6;q++)final_boxes.insert_last(b[q]);
+final_types.insert_last(type);
+final_ids.insert_last(id);
+final_walls.insert_last(wall);
+}
+}
+}
+map_create("tg_fresh");
+for(uint i=0;i<final_ids.length();i++)
+{
+uint b=i*6;
+if(final_walls[i])map_add_wall("tg_fresh",final_boxes[b],final_boxes[b+1],final_boxes[b+2],final_boxes[b+3],final_boxes[b+4],final_boxes[b+5],final_types[i],final_ids[i]);
+else map_add_tile("tg_fresh",final_boxes[b],final_boxes[b+1],final_boxes[b+2],final_boxes[b+3],final_boxes[b+4],final_boxes[b+5],final_types[i],final_ids[i],false,final_types[i].substr(final_types[i].length()-2)=="_1");
+}
+uint same=0,filled_points=0;
+for(uint n=0;n<6000;n++)
+{
+float x=random(-2,122),y=random(-2,122),z=random(-2,32);
+string a=legacy_answers("tg_churn",x,y,z);
+if(a==legacy_answers("tg_fresh",x,y,z))same++;
+if(map_get_tile_at("tg_fresh",x,y,z)!="")filled_points++;
+}
+check("a churned map answers as a fresh one with its objects ("+same+" of 6000, "+filled_points+" filled)",same==6000&&filled_points>500);
+check("and so do their paths",map_find_path("tg_churn",1,1,0,100,100,0,"default:1",3000,false,true)==map_find_path("tg_fresh",1,1,0,100,100,0,"default:1",3000,false,true));
+map_delete("tg_churn");
+map_delete("tg_fresh");
+// The cut-off giant (more than 100000 chunks of its frame): added and removed again, its removal visits exactly what its
+// registration did, every time, and the map ends as it began.
+map_create("tg_giant");
+map_add_tile("tg_giant",0,5,0,5,1,1,"small",-1,false,false);
+string base=legacy_answers("tg_giant",2,2,1)+legacy_answers("tg_giant",399000,399000,399000);
+for(uint k=0;k<6;k++)
+{
+map_add_wall("tg_giant",0,400000,0,400000,0,400000,"huge",11);
+map_remove_tile_from_id("tg_giant",11);
+}
+check("a cut-off giant added and removed leaves nothing behind",legacy_answers("tg_giant",2,2,1)+legacy_answers("tg_giant",399000,399000,399000)==base&&legacy_cost("tg_giant",2,2,1)<5);
+map_delete("tg_giant");
+}
+void test_minors()
+{
+// Id INT_MIN is never answered, by the index as by top_object_at.
+map_create("im");
+map_index_enable("im");
+int mn=-2147483647-1;
+map_add_tile("im",0,0,0,0,0,0,"a",mn,false,false);
+map_add_tile("im",0,0,0,0,0,0,"b",mn,false,false);
+check("INT_MIN is never answered",map_index_top_at("im",0,0,0,dummy_wall)==""&&map_get_top_tile_at("im",0,0,0)=="");
+map_delete("im");
+// A reset forgets every world's pass marks.
+map_world_pass("r","pass","fb:");
+map_reset_system();
+map_create("r/a");
+map_add_tile("r/a",0,0,0,0,0,0,"pass",1,false,false);
+map_layer_join("r/a","r",1,0,0,9,0,9,0,9);
+check("a reset forgets the pass marks",map_world_top_at("r",0,0,0,dummy_wall)=="pass");
+map_reset_system();
+}
+void main()
+{
+test_parity();
+test_irregular();
+test_legacy_untouched();
+test_worlds();
+test_unregister();
+test_minors();
+if(checks_failed==0)println("all "+checks_run+" checks passed");
+else println(checks_failed+" of "+checks_run+" checks failed");
+exit(checks_failed==0 ? 0 : 1);
+}
