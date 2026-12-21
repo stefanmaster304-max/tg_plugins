@@ -397,6 +397,10 @@ burada bildiriliyor: tanimi tga_sound.h'de, ama cagiran tga_update
 ondan once gelen bir baslikta. Kaydirani olmayan bir oturumda bir bos
 liste kontrolu kadar. */
 static void tga_kaydirma_update();
+/* Re-queries auto occlusion for positioned sounds when the
+ * environment geometry changed since the last update. Defined
+ * in tga_uyum.h; a version-counter check when nothing moved. */
+static void tga_occlusion_refresh();
 /* Saklanmis master EQ kazanclarini YENI motora yazar. tga_bus_update ile
 ayni sebeple burada bildiriliyor (tanimi tga_dsp.h). Gerekcesi: EQ kazanci
 kuresel, motor ise kapanip yeniden kurulabiliyor -- yenilenmezse saklanan
@@ -799,6 +803,7 @@ static void tga_autopump() {
 	 * (I/O e cena nao sao trabalho de play/load/close). */
 	tga_bus_update();
 	tga_kaydirma_update();
+	tga_occlusion_refresh();
 	g_tga_autopump_iceride = false;
 }
 

@@ -86,6 +86,61 @@ static void tga_set_master_volume(float pct) {
  * {sin(rad), cos(rad), 0} with up {0,0,1}, which is identical to this
  * engine's. Only the unit differed - and getting the unit right while
  * leaving the handedness wrong would have looked like a fix and not been one. */
+/* One auto-occlusion query, shared by set_position and by the
+ * geometry-change refresh below, so the two can never disagree
+ * about the formula. Zero drop means no occlusion, and then the
+ * cutoff is left at zero so the DSP bypasses the filter entirely
+ * rather than opening it up - which is both cheaper and keeps it
+ * away from the one place a biquad is not worth trusting. */
+static void tga_apply_auto_occlusion(tga_sound* s,
+		float lx, float ly, float lz, float sx, float sy, float sz) {
+	if (!s || !s->space) return;
+	if (g_tga_auto_occ && tga_env_walls_total() > 0) {
+		const tga_occ_result occ = tga_env_query(lx, ly, lz, sx, sy, sz);
+		s->space->occ_cutoff.store(
+			(occ.freq_drop > 0.0f) ? (g_tga_env_base - occ.freq_drop) : 0.0f,
+			std::memory_order_relaxed);
+		s->space->occ_gain.store(
+			(occ.vol_drop > 0.0f) ? powf(10.0f, -occ.vol_drop / 20.0f) : 1.0f,
+			std::memory_order_relaxed);
+	} else {
+		s->space->occ_cutoff.store(0.0f, std::memory_order_relaxed);
+		s->space->occ_gain.store(1.0f, std::memory_order_relaxed);
+	}
+}
+
+/* GEOMETRY MOVED UNDER A PLAYING SOUND. set_position computes
+ * occlusion, but a wall added afterwards (a door closing, the
+ * acoustic sync landing a batch) reaches no sound whose position
+ * did not change - and the game's pool deliberately does not
+ * re-send an unchanged position. Measured 2026-12-21 in the
+ * robot's wall scenario: wall present between listener and
+ * source, the query answered an 11.4 dB drop, and the capture
+ * was sample-identical in level to the no-wall reference.
+ * The environment bumps a version counter on every change;
+ * this runs per frame and re-queries positioned sounds only
+ * when that counter moved, so a still scene costs one load. */
+static void tga_occlusion_refresh() {
+	static unsigned int seen_version = 0;
+	const unsigned int version =
+		g_tga_env_version.load(std::memory_order_relaxed);
+	if (version == seen_version) return;
+	seen_version = version;
+	if (!g_tga_auto_occ) return;
+	const float lx = (float)tga_listener_x();
+	const float ly = (float)tga_listener_y();
+	const float lz = (float)tga_listener_z();
+	for (tga_sound* s : g_tga_all_sounds) {
+		if (!s || !s->space) continue;
+		if (!s->space->positioned.load(std::memory_order_relaxed))
+			continue;
+		tga_apply_auto_occlusion(s, lx, ly, lz,
+			s->space->x.load(std::memory_order_relaxed),
+			s->space->y.load(std::memory_order_relaxed),
+			s->space->z.load(std::memory_order_relaxed));
+	}
+}
+
 static bool tga_sound_set_position9(tga_sound* s,
 	float lx, float ly, float lz, float sx, float sy, float sz,
 	float rotation, float pan_step, float volume_step) {
@@ -107,22 +162,7 @@ static bool tga_sound_set_position9(tga_sound* s,
 
 		The empty-list early-out keeps this free for a game that never adds a
 		wall, which is every caller until one does. */
-		if (g_tga_auto_occ && tga_env_walls_total() > 0) {
-			const tga_occ_result occ = tga_env_query(lx, ly, lz, sx, sy, sz);
-			/* Zero drop means no occlusion, and then the cutoff is left at
-			zero so the DSP bypasses the filter entirely rather than opening it
-			up - which is both cheaper and keeps it away from the one place a
-			biquad is not worth trusting. */
-			s->space->occ_cutoff.store(
-				(occ.freq_drop > 0.0f) ? (g_tga_env_base - occ.freq_drop) : 0.0f,
-				std::memory_order_relaxed);
-			s->space->occ_gain.store(
-				(occ.vol_drop > 0.0f) ? powf(10.0f, -occ.vol_drop / 20.0f) : 1.0f,
-				std::memory_order_relaxed);
-		} else {
-			s->space->occ_cutoff.store(0.0f, std::memory_order_relaxed);
-			s->space->occ_gain.store(1.0f, std::memory_order_relaxed);
-		}
+		tga_apply_auto_occlusion(s, lx, ly, lz, sx, sy, sz);
 	}
 	return true;
 }

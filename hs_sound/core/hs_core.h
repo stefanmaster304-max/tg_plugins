@@ -286,6 +286,13 @@ struct HS_DSP {
 	bool released = false;
 	bool reaping = false; /* Update is freeing this outside the mutex */
 	bool in_graph = false;
+	/* Added at DSP_HEAD: runs AFTER the group's fader (volume,
+	 * pan, fade), like FMOD, where HEAD is the output end and
+	 * the fader sits between HEAD and TAIL. The post-master
+	 * capture and the master EQ live there; running them before
+	 * the fader made master-volume changes invisible to the
+	 * capture (measured 2026-12-21: 0.00 dB at -25 dB master). */
+	bool head = false;
 	int idle_blocks = 0;
 	std::vector<float> scratch_in, scratch_out;
 };
@@ -563,6 +570,13 @@ static void run_chain(HS_SYSTEM* sys, std::vector<HS_DSP*>& chain,
 		float* buf, int frames) {
 	for (HS_DSP* d : chain) run_dsp(sys, d, buf, frames);
 }
+/* Group chain split at the fader: head=false runs TAIL/numeric
+ * DSPs (pre-fader), head=true runs HEAD DSPs (post-fader). */
+static void run_chain_side(HS_SYSTEM* sys, std::vector<HS_DSP*>& chain,
+		float* buf, int frames, bool head) {
+	for (HS_DSP* d : chain)
+		if (d->head == head) run_dsp(sys, d, buf, frames);
+}
 
 /* Render one channel into its stereo buffer (not yet summed). */
 static void render_channel(HS_SYSTEM* sys, HS_CHANNEL* ch, int frames,
@@ -726,10 +740,10 @@ static void render_group(HS_SYSTEM* sys, HS_CHANNELGROUP* g, float* buf,
 		render_channel(sys, ch, frames, block_clock, pitch);
 		for (int i = 0; i < frames * 2; i++) buf[i] += ch->buf[i];
 	}
-	run_chain(sys, g->dsps, buf, frames);
+	run_chain_side(sys, g->dsps, buf, frames, false);
 	/* Pan (equal power) + volume + fade, per sample smoothed. Master
 	 * volume lives here too: the empty-master rule means no EQ/limiter
-	 * is ever added by this core. */
+	 * is ever added by this core. HEAD DSPs run after this fader. */
 	const float coef = smooth_coef(5.0, sys->rate);
 	for (int i = 0; i < frames; i++) {
 		g->volume_smooth += (g->volume_target - g->volume_smooth) * coef;
@@ -746,6 +760,7 @@ static void render_group(HS_SYSTEM* sys, HS_CHANNELGROUP* g, float* buf,
 		buf[i * 2] *= g->volume_smooth * gl * fg;
 		buf[i * 2 + 1] *= g->volume_smooth * gr * fg;
 	}
+	run_chain_side(sys, g->dsps, buf, frames, true);
 }
 
 static void render_block(HS_SYSTEM* sys, float* out, int frames) {
@@ -1686,6 +1701,7 @@ static HS_RESULT add_dsp_to(std::vector<HS_DSP*>& chain, int index,
 	else
 		chain.insert(chain.begin() + index, dsp);
 	dsp->in_graph = true;
+	dsp->head = index == HS_CHANNELCONTROL_DSP_HEAD;
 	return HS_OK;
 }
 static HS_RESULT remove_dsp_from(std::vector<HS_DSP*>& chain, HS_DSP* dsp) {
@@ -1693,6 +1709,7 @@ static HS_RESULT remove_dsp_from(std::vector<HS_DSP*>& chain, HS_DSP* dsp) {
 	if (it == chain.end()) return HS_ERR_INVALID_PARAM;
 	chain.erase(it);
 	dsp->in_graph = false;
+	dsp->head = false;
 	return HS_OK;
 }
 } /* namespace hscore */
