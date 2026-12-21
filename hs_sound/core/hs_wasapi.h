@@ -159,10 +159,11 @@ static bool wasapi_open_output(HS_SYSTEM* sys) {
 			client->Release();
 			continue;
 		}
-		bool is_float = mix->wFormatTag == WAVE_FORMAT_IEEE_FLOAT
+		bool is_float = mix->wBitsPerSample == 32
+			&& (mix->wFormatTag == WAVE_FORMAT_IEEE_FLOAT
 			|| (mix->wFormatTag == WAVE_FORMAT_EXTENSIBLE
 				&& ((WAVEFORMATEXTENSIBLE*)mix)->SubFormat
-					== KSDATAFORMAT_SUBTYPE_IEEE_FLOAT);
+					== KSDATAFORMAT_SUBTYPE_IEEE_FLOAT));
 		bool is_pcm16 = mix->wBitsPerSample == 16
 			&& (mix->wFormatTag == WAVE_FORMAT_PCM
 				|| (mix->wFormatTag
@@ -209,6 +210,16 @@ static bool wasapi_open_output(HS_SYSTEM* sys) {
 		st->buffer_frames = frames ? frames : 4800;
 		sys->rate = (int)mix->nSamplesPerSec;
 		sys->wasapi_state = st;
+		if (std::FILE* lf = std::fopen("hs_output.txt", "w")) {
+			std::fprintf(lf, "wasapi rate=%lu channels=%u bits=%u float=%d block_align=%u buffer_frames=%u\n",
+				(unsigned long)mix->nSamplesPerSec,
+				(unsigned)mix->nChannels,
+				(unsigned)mix->wBitsPerSample,
+				is_float ? 1 : 0,
+				(unsigned)mix->nBlockAlign,
+				(unsigned)st->buffer_frames);
+			std::fclose(lf);
+		}
 		hr = client->Start();
 		if (FAILED(hr)) {
 			g_hs_last_output_error = wasapi_hr("Start", hr);

@@ -801,13 +801,22 @@ static void render_block(HS_SYSTEM* sys, float* out, int frames) {
 		render_group(sys, sys->master, out, frames, block_clock, 1.0f);
 	else
 		std::fill(out, out + (size_t)frames * 2, 0.0f);
-	/* Final safety: soft clip only above 0 dBFS, transparent below.
-	 * No limiter pumping the mix (the old engine's measured fault). */
+	/* Final safety ceiling (Jardel, 2026-12-21: entering the
+	 * world produced a very loud short-circuit noise). Hard
+	 * clipping at 0 dBFS let a stacked mix sit at full scale
+	 * as harsh noise. Now a soft knee above -6 dBFS bends
+	 * toward a -1 dBFS ceiling (0.891): nothing can ever
+	 * reach full scale, and normal levels below the knee are
+	 * bit-transparent. Non-finite samples become silence. */
 	for (int i = 0; i < frames * 2; i++) {
 		float x = out[i];
-		if (x > 1.0f) out[i] = 1.0f;
-		else if (x < -1.0f) out[i] = -1.0f;
-		if (!std::isfinite(out[i])) out[i] = 0.0f;
+		if (!std::isfinite(x)) { out[i] = 0.0f; continue; }
+		float ax = x < 0.0f ? -x : x;
+		if (ax > 0.5f) {
+			float over = ax - 0.5f;
+			float bent = 0.5f + 0.391f * (over / (over + 0.391f));
+			out[i] = x < 0.0f ? -bent : bent;
+		}
 	}
 	sys->clock.store(block_clock + (unsigned long long)frames);
 	auto us = (unsigned long long)std::chrono::duration_cast<
