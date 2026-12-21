@@ -78,7 +78,7 @@ static bool tga_phonon_init(int rate, int frame) {
 
 	IPLContextSettings cs{};
 	cs.version = STEAMAUDIO_VERSION;
-	IPLStatus ipl_r = iplContextCreate(&cs, &g_tga_ipl);
+	auto ipl_r = iplContextCreate(&cs, &g_tga_ipl);
 	if (ipl_r != IPL_STATUS_SUCCESS) {
 		g_tga_ipl = nullptr;
 		g_tga_phonon_error = "iplContextCreate status="
