@@ -326,6 +326,8 @@ plugin_main(nvgt_plugin_shared* shared) {
 	e->RegisterGlobalFunction("double tga_listener_z()", asFUNCTION(tga_listener_z), asCALL_CDECL);
 	e->RegisterGlobalFunction("double tga_listener_rotation()", asFUNCTION(tga_listener_rotation), asCALL_CDECL);
 	e->RegisterGlobalFunction("void tga_set_blend_distance(double)", asFUNCTION(tga_set_blend_distance), asCALL_CDECL);
+	e->RegisterGlobalFunction("void tga_set_ild_boost_db(double)", asFUNCTION(tga_set_ild_boost_db), asCALL_CDECL);
+	e->RegisterGlobalFunction("double tga_get_ild_boost_db()", asFUNCTION(tga_get_ild_boost_db), asCALL_CDECL);
 	e->RegisterGlobalFunction("double tga_get_blend_distance()", asFUNCTION(tga_get_blend_distance), asCALL_CDECL);
 	/* The blend a position produces, so a test can assert it is a pure
 	function of position rather than inferring it from audio. */
