@@ -14,6 +14,17 @@
  * so measurements mean the same thing in both.
  */
 #pragma once
+#if defined(_WIN32)
+/* windows.h must come before the vendored decoders: stb_vorbis defines
+ * TRUE/FALSE macros that break winnt.h if it is parsed afterwards. */
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -31,6 +42,9 @@
 
 #include "hs_decode.h"
 #include "hs_fx.h"
+/* Vendored decoder macros must not leak into the rest of the plugin. */
+#undef TRUE
+#undef FALSE
 
 #if defined(HS_CORE_WITH_SDL3)
 #include <SDL3/SDL_audio.h>
